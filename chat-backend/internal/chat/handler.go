@@ -492,8 +492,9 @@ func (m *Manager) broadcastStatus(senderID, status string) {
 }
 
 // broadcast delivers a frame to every peer that should see it: the other
-// participant of a DM, or every other connected client for a public room. The
-// sender is always excluded — their own client renders the message locally.
+// participant of a DM, or every other connected client with access to a public
+// room. The sender is always excluded — their own client renders the message
+// locally.
 func (m *Manager) broadcast(ctx context.Context, senderID string, roomID string, isDM bool, payload []byte) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -515,8 +516,22 @@ func (m *Manager) broadcast(ctx context.Context, senderID string, roomID string,
 		return
 	}
 
+	// A public room is not necessarily open to everyone: once an admin grants any
+	// per-room row it is restricted, so the frame is delivered only to clients
+	// that may view it. Without this check the room's messages, and the
+	// notifications they trigger, would reach every connected user.
+	viewable := make(map[string]bool, len(m.clients))
+	for clientID := range m.clients {
+		allowed, err := m.service.CanViewRoom(ctx, clientID, roomID)
+		if err != nil {
+			log.Printf("Error resolving room access for %s in %s: %v", clientID, roomID, err)
+			continue
+		}
+		viewable[clientID] = allowed
+	}
+
 	for clientID, conns := range m.clients {
-		if clientID == senderID {
+		if clientID == senderID || !viewable[clientID] {
 			continue
 		}
 		for clientConn := range conns {

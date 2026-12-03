@@ -70,15 +70,15 @@ The backend follows a **handler → service → repository** separation:
 
 ## Features
 
-- **Users** — accounts are created from the admin panel; login validates credentials and issues an access/refresh pair. Passwords are hashed with **bcrypt**. Roles are admin-managed groups of users, each with a colour, and a user may hold several.
+- **Users** — accounts are created from the admin panel; login validates credentials and issues an access/refresh pair. Passwords are hashed with **bcrypt**. **Groups** carry the permissions, and a user may belong to several; a **role** is a display label a user carries at most one of and grants nothing.
 - **JWT authentication** — login issues an HS256 access token valid for 1 hour plus a refresh token valid for 1 week; `POST /users/refresh` rotates the pair. The signing secret comes from `JWT_SECRET`. All routes except login and refresh are protected.
-- **Bootstrap system user** — a fresh database gets a `system` account (Admin role) so someone can create the first real users. `SYSTEM_USER_USERNAME`, `SYSTEM_USER_PASSWORD`, and `SYSTEM_USER_NAME` override it; the default password is `system1234` and should be changed from the account menu (“Alterar senha”).
+- **Bootstrap system user** — a fresh database gets a `system` account (in the Admin group) so someone can create the first real users. `SYSTEM_USER_USERNAME`, `SYSTEM_USER_PASSWORD`, and `SYSTEM_USER_NAME` override it; the default password is `system1234` and should be changed from the account menu (“Alterar senha”).
 - **Password change** — every signed-in user can replace their password by providing the current one; the new password must be 8–72 characters. Existing tokens stay valid until they expire.
 - **Replies** — right-click a message and choose **Responder**; the composer shows the quoted message, and the sent message renders it above the text. Clicking the quote jumps to the original message (including across rooms). **Responder em particular** opens the author's DM, or creates it, and carries the quote there.
-- **User profile dialog** — clicking an author's name (or the DM header) shows the profile with the person's roles as colour chips and their presence, plus a **Enviar mensagem** action that reuses the existing DM.
-- **Away detection** — losing focus, locking the screen, or two minutes without input flips presence to **Ausente**; activity restores the chosen status, and **Não perturbe** is never overridden.
-- **Admin panel** — `/admin` centralizes **Usuários**, **Cargos**, **Salas**, and **Permissões**. General permissions gate the categories; access is deny by default, so a role starts with no keys and an operator grants each one (only the Admin role is seeded). Per-room permissions decide who may view or send in each public room, granted either to individual users or to whole roles (members inherit the grant). Public rooms are created from the **Salas** category, behind `rooms.create`. Removed users and roles are soft-deleted: they disappear from every list, and the UI renders them as unknown.
-- **Public channels** — list and chat in public rooms; creation is an admin action.
+- **User profile dialog** — clicking an author's name (or the DM header) shows the profile with the person's groups as colour chips, their display role, and their presence, shown inline with the name (`Luiz Miguel ● Online`) rather than as a separate row. The **Enviar mensagem** action reuses the existing DM; it is only offered when the profile is opened from a public room, since a DM is already the conversation with that person.
+- **Away detection** — a locked screen or a hidden window, or five minutes without mouse or keyboard input, flips presence to **Ausente**; activity restores the chosen status, and **Não perturbe** is never overridden. Minimizing the window does not count as away.
+- **Admin panel** — `/admin` centralizes **Usuários**, **Cargos**, **Grupos**, **Salas**, and **Permissões**. General permissions gate the categories; access is deny by default, so a group starts with no keys and an operator grants each one (only the Admin group is seeded). Per-room permissions decide who may view or send in each public room, granted either to individual users or to whole groups (members inherit the grant). Public rooms are created from the **Salas** category, behind `rooms.create`. Removed users, groups, and roles are soft-deleted: they disappear from every list, and the UI renders them as unknown.
+- **Public channels** — list and chat in public rooms; creation is an admin action. A room a user may read but not write is **read-only**: it stays in the list, and the composer is replaced by a notice instead of letting a message be typed and rejected.
 - **Direct messages (DMs)** — 1:1 private rooms between two users.
   - The room name is canonicalized as `{smaller_id}-{larger_id}`, so a user pair can never end up with two rooms.
   - Only participants can post in a DM; others receive an error.
@@ -92,7 +92,8 @@ The backend follows a **handler → service → repository** separation:
 - **Typing indicators** — a typing signal is relayed over the socket while the other participant types and expires on its own if the "stopped" frame is lost.
 - **Session persistence** — a restart resumes the signed-in user; an expired access token is transparently refreshed, and only an unrecoverable `401` clears the session and returns to login.
 - **Notifications** — an OS notification for every incoming message, in any room; a public room is titled `#room_name`. Clicking it focuses the window and opens the conversation it came from. The taskbar button also flashes natively while the window is not in front.
-- **Mentions** - name people with `@username`, everyone in a public room with `@all`, or everyone holding a role with `@role:<name>`. `@all` is not offered in a direct message. Typing `@` opens an autocomplete above the composer that filters as you type; mentions render as chips, and clicking one opens the person's profile, the role's member list, or the list of users for `@all`. A mention titles the notification `Você foi mencionado em <room>` and adds an `@` badge to the room list, the DM list, and the sidebar rail.
+- **Mentions** - name people with `@username`, everyone in a public room with `@all`, or everyone in a group with `@GroupName`. `@all` is not offered in a direct message. Typing `@` opens an autocomplete above the composer that filters as you type; mentions render as chips — a group chip takes the group's own colour — and clicking one opens the person's profile, the group's member list, or the list of users for `@all`. A mention titles the notification `Você foi mencionado em <room>` and adds an `@` badge to the room list, the DM list, and the sidebar rail.
+- **Private feedback** — a notification is only raised for a room the signed-in user belongs to. The server delivers a DM only to its two participants and a public room only to clients that may view it, and the client drops any frame for a room it does not recognise, so a conversation the user is not in is never announced.
 - **Unread indicators** — a per-room badge in the public room list, the DM list, and the sidebar rail, plus a dot on the rail's avatars when the sidebar is collapsed.
 - **Presence status** — the header's account menu sets **Online**, **Ausente**, or **Não perturbe**; the choice is announced over the socket so other users see it as a coloured dot on the avatar.
 - **Do Not Disturb and per-room mute** — silence the native notification and the taskbar flash while keeping unread counts.
@@ -115,12 +116,13 @@ The backend follows a **handler → service → repository** separation:
 | `GET` | `/users` | User directory, or one user with `?user_id=` (`null` when removed) | JWT |
 | `PUT` | `/users/me/password` | Change the signed-in user's password (current + new) | JWT |
 | `GET` | `/me/permissions` | General permissions of the signed-in user | JWT |
-| `GET` | `/roles` | Role id/name/colour pairs for selectors and `@role:` mentions | JWT |
+| `GET` | `/roles` | Display-role id/name/colour pairs for selectors | JWT |
+| `GET` | `/groups` | Group id/name/colour pairs for `@Group` mentions and the composer | JWT |
 | `GET` | `/history` | Message history of a room (`?room_id=`) | JWT |
 | `GET` | `/messages/{id}` | One message, for a cross-room quote | JWT |
 | `GET` | `/users/online` | List currently connected users | JWT |
 | `POST` | `/rooms` | Create a public channel (`rooms.create`); the admin panel's Salas category is the UI for it | JWT |
-| `GET` | `/rooms` | List public channels the user may view | JWT |
+| `GET` | `/rooms` | List public channels the user may view, each with `can_send` | JWT |
 | `POST` | `/rooms/dm` | Create a DM room (`receiver_id` in the body) | JWT |
 | `GET` | `/rooms/dm` | List the current user's DM rooms | JWT |
 | `POST` | `/messages/batch` | Store several messages, each with an optional file and `reply_to_id` | JWT |
@@ -142,11 +144,11 @@ POST /admin/users
 Authorization: Bearer <jwt-token>
 Content-Type: application/json
 
-{ "username": "alice", "password": "secret123", "name": "Alice", "email": "alice@example.com", "role_ids": ["role-developer"] }
+{ "username": "alice", "password": "secret123", "name": "Alice", "email": "alice@example.com", "role_id": "role-support", "group_ids": ["group-developers"] }
 ```
 
 ```json
-{ "id": "1755000000000000000", "username": "alice", "name": "Alice", "email": "alice@example.com", "roles": [{ "id": "role-developer", "name": "Developer", "color": "#00519F" }] }
+{ "id": "1755000000000000000", "username": "alice", "name": "Alice", "email": "alice@example.com", "role": { "id": "role-support", "name": "Support", "color": "#00519F" }, "groups": [{ "id": "group-developers", "name": "Developers", "color": "#00519F" }] }
 ```
 
 **Login**
@@ -162,7 +164,7 @@ Content-Type: application/json
 {
   "accessToken": "<access-token>",
   "refreshToken": "<refresh-token>",
-  "user": { "id": "1755000000000000000", "username": "alice", "name": "Alice", "roles": [{ "id": "role-developer", "name": "Developer", "color": "#00519F" }] }
+  "user": { "id": "1755000000000000000", "username": "alice", "name": "Alice", "role": { "id": "role-support", "name": "Support", "color": "#00519F" }, "groups": [{ "id": "group-developers", "name": "Developers", "color": "#00519F" }] }
 }
 ```
 
@@ -317,7 +319,7 @@ A typing frame is relayed to the other participant of a DM or to every other cli
    go run ./cmd/server
    ```
 
-   On an empty database the server creates the bootstrap **system** user (`system` / `system1234` by default, Admin role) so the first accounts can be created from the admin panel. Set `SYSTEM_USER_USERNAME`, `SYSTEM_USER_PASSWORD`, and `SYSTEM_USER_NAME` to choose your own, then change the password in the app under the account menu → **Alterar senha**.
+   On an empty database the server creates the bootstrap **system** user (`system` / `system1234` by default, in the Admin group) so the first accounts can be created from the admin panel. Set `SYSTEM_USER_USERNAME`, `SYSTEM_USER_PASSWORD`, and `SYSTEM_USER_NAME` to choose your own, then change the password in the app under the account menu → **Alterar senha**.
 
 The server starts on `http://localhost:8080`.
 
@@ -391,7 +393,7 @@ Talk/
 │   ├── sqlc.yaml            # sqlc configuration
 │   └── internal/
 │       ├── auth/            # JWT Claims, token generation, and middleware
-│       ├── admin/           # Admin users, roles, rooms, and permission management
+│       ├── admin/           # Admin users, roles, groups, rooms, and permission management
 │       ├── permissions/     # Permission catalog, per-room checks, and route middleware
 │       ├── chat/            # Manager (WebSocket), Service, Repository
 │       ├── container/       # Dependency injection container (dig)

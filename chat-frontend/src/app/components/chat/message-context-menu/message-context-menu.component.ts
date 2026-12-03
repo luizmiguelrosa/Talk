@@ -25,16 +25,18 @@ import { ZardButtonComponent } from '@/shared/components/button';
       [style.left.px]="x()"
       [style.top.px]="y()"
     >
-      <button
-        z-button
-        zType="ghost"
-        class="w-full justify-start gap-2"
-        role="menuitem"
-        (click)="reply.emit()"
-      >
-        <ng-icon name="lucideReply" />
-        Responder
-      </button>
+      @if (canReply()) {
+        <button
+          z-button
+          zType="ghost"
+          class="w-full justify-start gap-2"
+          role="menuitem"
+          (click)="reply.emit()"
+        >
+          <ng-icon name="lucideReply" />
+          Responder
+        </button>
+      }
 
       @if (canReplyPrivate()) {
         <button
@@ -59,6 +61,11 @@ import { ZardButtonComponent } from '@/shared/components/button';
 export class MessageContextMenuComponent {
   readonly x = input.required<number>();
   readonly y = input.required<number>();
+  /**
+   * Whether "Responder" applies. Replying quotes into the composer, which a
+   * read-only room does not have, so the entry is left out there.
+   */
+  readonly canReply = input(true);
   /** Whether the "Reply in private" entry applies to this message and room. */
   readonly canReplyPrivate = input(false);
 

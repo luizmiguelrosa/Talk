@@ -109,7 +109,9 @@ func main() {
 				r.With(permissions.Require(permissionService, permissions.RoomsEdit)).Put("/rooms/{id}", adminHandler.UpdateRoom)
 				r.With(permissions.Require(permissionService, permissions.RoomsEdit)).Put("/rooms/{id}/permissions", adminHandler.SetRoomPermissions)
 
-				r.With(permissions.Require(permissionService, permissions.RolesManage)).Get("/permissions", adminHandler.PermissionCatalog)
+				// The catalog backs the Permissions category, which grants keys to
+				// groups, so it follows the group capability.
+				r.With(permissions.Require(permissionService, permissions.GroupsManage)).Get("/permissions", adminHandler.PermissionCatalog)
 			})
 		})
 	})

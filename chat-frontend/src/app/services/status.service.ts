@@ -3,7 +3,7 @@ import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { WebSocketService } from './websocket.service';
 
 /** How long without mouse or keyboard input before the user reads as away. */
-const IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 /** Activity is sampled at this interval, not on every pointer move. */
 const ACTIVITY_THROTTLE_MS = 1000;
 /** How often the idle clock is checked while the window stays open. */
@@ -66,9 +66,12 @@ export class StatusService {
   }
 
   /**
-   * Starts the away detector: screen lock / hidden document and window blur mark
-   * the user idle immediately, and mouse or keyboard activity brings them back.
-   * The interval covers the case where the window simply sits untouched.
+   * Starts the away detector. The rules are deliberately narrow: a window that
+   * was merely minimized or pushed behind another app is still an active session,
+   * so focus changes never mark the user away. Only two things do — the document
+   * reporting itself hidden (a locked screen or a hidden window), and five
+   * minutes passing without mouse or keyboard input. Activity brings them back
+   * immediately.
    */
   startIdleDetection(): void {
     if (this.detectionStarted || typeof window === 'undefined') {
@@ -90,7 +93,10 @@ export class StatusService {
     window.addEventListener('touchstart', markActive, { passive: true });
 
     // A locked screen and a hidden window both report the document as hidden on
-    // this platform, which is the closest portable signal to a lock event.
+    // this platform, which is the closest portable signal to a lock event. A
+    // minimized window does not: the webview keeps the document visible so it can
+    // go on receiving socket messages, which is exactly why minimizing must not
+    // reach this branch.
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         this.idle.set(true);
@@ -99,8 +105,11 @@ export class StatusService {
       }
     });
 
-    window.addEventListener('blur', () => this.idle.set(true));
-    window.addEventListener('focus', markActive);
+    // There is deliberately no `blur` listener. Focus moves to another window
+    // whenever the app is minimized or simply not in front, and treating that as
+    // "away" reported the user as absent while they were still working. Only
+    // activity resets the clock; the interval below covers a window that stays
+    // open but untouched.
 
     this.idleTimer = setInterval(() => {
       if (Date.now() - this.lastActivity >= IDLE_TIMEOUT_MS) {

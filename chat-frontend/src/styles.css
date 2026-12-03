@@ -34,6 +34,10 @@
      borrow `muted` — that is the surface behind them and they would vanish into
      it. This is one step away from the card in each theme. */
   --bubble-received: oklch(0.92 0.012 248);
+  /* Own bubbles share the received bubble's surface so a conversation reads as
+     one thread, and differ only by a stronger trace of the icon hue — enough to
+     tell the two speakers apart without a second, heavier colour. */
+  --bubble-own: oklch(0.9 0.03 248);
   /* A mention chip is drawn inside a bubble, and the two bubble colours are the
      icon blue (own) and a near-white tint (received) in light mode. A filled chip
      is the only treatment that reads on both, so the mention carries its own pair
@@ -81,6 +85,7 @@
   --away: oklch(0.82 0.16 80);
   --canvas: oklch(0.16 0.012 255);
   --bubble-received: oklch(0.34 0.02 255);
+  --bubble-own: oklch(0.39 0.035 253);
   --mention: oklch(0.9524 0.0196 245.64);
   --mention-foreground: oklch(0.3435 0.1257 257.73);
   --popover: oklch(0.21 0.014 255);
@@ -126,6 +131,7 @@
   --color-online: var(--online);
   --color-away: var(--away);
   --color-bubble-received: var(--bubble-received);
+  --color-bubble-own: var(--bubble-own);
   --color-mention: var(--mention);
   --color-mention-foreground: var(--mention-foreground);
   --color-popover: var(--popover);

@@ -163,6 +163,10 @@ type RoomResponse struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	IsDM bool   `json:"is_dm"`
+	// CanSend tells the client whether this user may post in the room, so a
+	// read-only room can disable its composer instead of letting a message be
+	// typed and rejected. It is only a hint: every send path re-checks.
+	CanSend bool `json:"can_send"`
 }
 
 // DMRoomResponse is a RoomResponse plus the participant on the other side.

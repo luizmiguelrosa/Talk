@@ -81,10 +81,6 @@ export class AdminService {
     return this.api.delete<void>(`/admin/roles/${roleId}/members`, userId);
   }
 
-  setRolePermissions(roleId: string, input: AdminRolePermissionsInput): Observable<void> {
-    return this.api.putBody<void>(`/admin/roles/${roleId}/permissions`, input);
-  }
-
   listRooms(): Observable<AdminRoom[]> {
     return this.api.get<AdminRoom[]>('/admin/rooms');
   }

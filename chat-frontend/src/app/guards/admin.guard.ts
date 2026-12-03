@@ -8,7 +8,7 @@ import { PermissionService } from '@/services/permission.service';
 /**
  * The admin panel is reachable only with at least one admin capability. The
  * permission set is fetched before the decision, because a stored session says
- * nothing about what the role may do.
+ * nothing about what the user's groups may do.
  */
 export const adminGuard: CanActivateFn = () => {
   const auth = inject(AuthService);
@@ -25,7 +25,7 @@ export const adminGuard: CanActivateFn = () => {
   );
 };
 
-/** Routes the bare `/admin` entry to the first category the role can open. */
+/** Routes the bare `/admin` entry to the first category the user's groups allow. */
 export const adminHomeGuard: CanActivateFn = () => {
   const permissions = inject(PermissionService);
   const router = inject(Router);
@@ -41,7 +41,7 @@ export const adminHomeGuard: CanActivateFn = () => {
  * panel at all, so without this a user holding one category could type the URL
  * of another and render its create/edit options even though the backend would
  * refuse every request. An unauthorized category redirects to `/admin`, which
- * lands on the first one the role may actually use.
+ * lands on the first one the user may actually use.
  */
 export function adminCategoryGuard(...required: string[]): CanActivateFn {
   return () => {
@@ -55,12 +55,20 @@ export function adminCategoryGuard(...required: string[]): CanActivateFn {
   };
 }
 
+/**
+ * The first category the user may open. It has to list the same keys the shell
+ * uses to render each category, or the bare `/admin` entry could land on one the
+ * sidebar hides.
+ */
 function firstCategory(permissions: PermissionService): string {
   if (permissions.can('users.manage')) {
     return '/admin/users';
   }
   if (permissions.can('roles.manage')) {
     return '/admin/roles';
+  }
+  if (permissions.can('groups.manage')) {
+    return '/admin/groups';
   }
   if (permissions.canAny('rooms.view', 'rooms.edit', 'rooms.create')) {
     return '/admin/rooms';

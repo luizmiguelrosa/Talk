@@ -25,18 +25,26 @@ export type MessageSegment =
 /** Turns a username into the directory entry it names, if any. */
 export type MentionResolver = (username: string) => UserResponse | undefined;
 
+/** Turns a bare token into the group it names, returning the stored casing. */
+export type GroupResolver = (name: string) => string | undefined;
+
 /**
  * What the room allows. `@all` names every participant of a public room, but a
  * direct message has no such audience, so it is not a mention there.
  */
 export interface MentionContext {
   allowAll?: boolean;
+  /**
+   * Resolves a bare `@name` to a group. Without it only the explicit
+   * `@group:<name>` form is recognised as a group mention.
+   */
+  resolveGroup?: GroupResolver;
 }
 
 /** `@all` — every participant of the room. */
 const ALL_TOKEN = 'all';
-/** `@group:<name>` — everyone who belongs to that group, resolved through the roster. */
-const GROUP_PREFIX = 'group:';
+/** `@group:<name>` — an explicit group token, kept for the stored-message form. */
+export const GROUP_PREFIX = 'group:';
 
 /**
  * A mention is an `@` that starts a word: the lookbehind keeps `user@host` from
@@ -86,10 +94,11 @@ export function activeMentionQuery(value: string, caret: number): MentionQuery |
 }
 
 /**
- * Reads a raw token into a mention. `@all` and `@group:` are reserved; anything
- * else is a username candidate, resolved through the directory when one is
- * supplied. When `allowAll` is false the `all` token is not reserved, so it
- * falls through to the directory like any other username.
+ * Reads a raw token into a mention. `@all` is reserved; an explicit
+ * `@group:<name>` is a group; a bare token is a group when the context resolves
+ * one, and otherwise a username candidate resolved through the directory. When
+ * `allowAll` is false the `all` token is not reserved, so it falls through to the
+ * same lookup like any other name.
  */
 export function classifyMention(
   token: string,
@@ -104,6 +113,14 @@ export function classifyMention(
 
   if (lower.startsWith(GROUP_PREFIX)) {
     return { kind: 'group', token, userId: null, group: token.slice(GROUP_PREFIX.length) };
+  }
+
+  // A bare name is offered for a group as often as for a person, so the group
+  // lookup runs first: it is the narrower test, and an unknown name still falls
+  // through to the directory.
+  const group = context?.resolveGroup?.(token);
+  if (group) {
+    return { kind: 'group', token, userId: null, group };
   }
 
   const user = resolve?.(token);
@@ -136,10 +153,15 @@ export function segmentMessage(
 
 /**
  * Whether a message names the given username. `@all` counts for everyone in a
- * room that allows it; `@group:` membership is resolved by `MentionService`,
- * which has the roster this function deliberately does not take.
+ * room that allows it; a bare `@name` that resolves to one of `groupNames`
+ * counts too, so a group mention is recognised by the same pass.
  */
-export function mentionsUser(content: string, username: string, context?: MentionContext): boolean {
+export function mentionsUser(
+  content: string,
+  username: string,
+  context?: MentionContext,
+  groupNames?: ReadonlySet<string>,
+): boolean {
   const target = username.toLowerCase();
 
   for (const { token } of findMentionTokens(content)) {
@@ -148,6 +170,15 @@ export function mentionsUser(content: string, username: string, context?: Mentio
       return true;
     }
     if (lower === ALL_TOKEN && context?.allowAll !== false) {
+      return true;
+    }
+
+    if (!groupNames || groupNames.size === 0) {
+      continue;
+    }
+
+    const group = lower.startsWith(GROUP_PREFIX) ? lower.slice(GROUP_PREFIX.length) : lower;
+    if (groupNames.has(group)) {
       return true;
     }
   }

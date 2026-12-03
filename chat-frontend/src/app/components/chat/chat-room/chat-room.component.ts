@@ -45,7 +45,6 @@ import { RoomService } from '@/services/room.service';
 import { UserService } from '@/services/user.service';
 import { WebSocketService } from '@/services/websocket.service';
 import { MessageInputComponent, OutgoingMessage } from '../message-input/message-input.component';
-import type { MessageBroadcast, FileAttachment, ReplyReference, BatchMessageInput } from '@/types/message.type';
 import { ImagePreviewComponent } from '../image-preview/image-preview.component';
 import { MessageContextMenuComponent } from '../message-context-menu/message-context-menu.component';
 
@@ -103,6 +102,26 @@ function parseAttachment(message: MessageBroadcast): FileAttachment | null {
 
 /** The formats the browser can render as a picture; everything else downloads. */
 const IMAGE_FORMATS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+
+/**
+ * Relative luminance of a `#rrggbb` colour, per the WCAG definition, or null when
+ * the string is not a hex triplet. Used to pick a readable label colour for a
+ * chip whose fill is chosen freely in the admin panel.
+ */
+function relativeLuminance(color: string): number | null {
+  const match = /^#?([0-9a-f]{6})$/i.exec(color.trim());
+  if (!match) {
+    return null;
+  }
+
+  const value = Number.parseInt(match[1], 16);
+  const channels = [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff].map(channel => {
+    const ratio = channel / 255;
+    return ratio <= 0.03928 ? ratio / 12.92 : ((ratio + 0.055) / 1.055) ** 2.4;
+  });
+
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
 
 /**
  * Whether an attachment should be shown as a picture. Messages stored before
@@ -222,8 +241,7 @@ function isImageAttachment(attachment: FileAttachment): boolean {
           <div class="max-w-[75%]">
             <div
               class="rounded-lg px-3 py-2 text-sm"
-              [class.bg-primary]="isOwn(row.message)"
-              [class.text-primary-foreground]="isOwn(row.message)"
+              [class.bg-bubble-own]="isOwn(row.message)"
               [class.bg-bubble-received]="!isOwn(row.message)"
               [class.border]="!isOwn(row.message)"
               [class.border-border]="!isOwn(row.message)"
@@ -310,6 +328,8 @@ function isImageAttachment(attachment: FileAttachment): boolean {
                       <button
                         type="button"
                         class="cursor-pointer rounded bg-mention px-1 font-medium text-mention-foreground transition-opacity hover:opacity-90"
+                        [style.background]="mentionColor(segment.mention)"
+                        [style.color]="mentionColor(segment.mention) ? mentionForeground(segment.mention) : null"
                         [attr.title]="mentionTitle(segment.mention)"
                         (click)="openMention(segment.mention, $event)"
                       >{{ mentionLabel(segment) }}</button>
@@ -357,6 +377,8 @@ function isImageAttachment(attachment: FileAttachment): boolean {
     <chat-message-input
       [isDm]="!!dm()"
       [replyTo]="replyTarget()"
+      [disabled]="!canSend()"
+      [disabledReason]="canSend() ? null : 'Você não pode enviar mensagens nesta sala.'"
       (send)="send($event)"
       (typing)="onTyping($event)"
       (cancelReply)="clearReply()"
@@ -366,6 +388,7 @@ function isImageAttachment(attachment: FileAttachment): boolean {
       <chat-message-context-menu
         [x]="menu.x"
         [y]="menu.y"
+        [canReply]="canSend()"
         [canReplyPrivate]="menu.canReplyPrivate"
         (reply)="startReply(menu.message)"
         (replyPrivate)="replyInPrivate(menu.message)"
@@ -415,6 +438,17 @@ export class ChatRoomComponent {
   protected readonly roomId = toSignal(
     this.route.paramMap.pipe(map(params => params.get('id'))),
     { initialValue: null },
+  );
+
+  /**
+   * Whether the current route is a DM. The kind is declared in the route's
+   * `data`, so it is known immediately, unlike `dm()` which waits for the DM
+   * list. `/chat/rooms/:id` is always a public room and `/chat/room/:id` always
+   * a DM, so the two never disagree.
+   */
+  protected readonly isDmRoute = toSignal(
+    this.route.data.pipe(map(data => data['roomKind'] === 'dm')),
+    { initialValue: false },
   );
 
   protected readonly messages = signal<MessageBroadcast[]>([]);
@@ -480,6 +514,24 @@ export class ChatRoomComponent {
     () => this.rooms().find(room => room.id === this.roomId())?.name ?? null,
   );
 
+  /**
+   * Whether this room accepts messages from the signed-in user. A DM is always
+   * writable — reaching it at all means being one of its participants — while a
+   * public room may be read-only, in which case the composer is locked and the
+   * view says so instead of letting a message be typed and rejected.
+   *
+   * The room kind comes from the route's `data`, not from the DM list: the list
+   * arrives asynchronously, and deriving it would lock the composer of every DM
+   * for the moment before it lands.
+   */
+  protected readonly canSend = computed(() => {
+    if (this.isDmRoute()) {
+      return true;
+    }
+
+    return this.rooms().find(room => room.id === this.roomId())?.can_send ?? false;
+  });
+
   /** Names of the other participants currently typing in this room. */
   protected readonly typingUsers = computed(() => {
     const roomId = this.roomId();
@@ -531,7 +583,12 @@ export class ChatRoomComponent {
           : segmentMessage(
               message.content,
               username => this.userService.findByUsername(username),
-              { allowAll: !this.dm() },
+              {
+                allowAll: !this.dm(),
+                // `@Admin` names a group as readily as a person, so the roster is
+                // consulted before the token falls through to the directory.
+                resolveGroup: name => this.userService.findGroup(name)?.name,
+              },
             ),
       };
     });
@@ -713,7 +770,7 @@ export class ChatRoomComponent {
 
     // History carries author IDs; the directory turns them into names.
     this.userService.loadOnce().subscribe({ error: () => undefined });
-    // The role roster titles `@role:` chips and backs the mention dialog.
+    // The group roster titles `@Group` chips and backs the mention dialog.
     this.userService.loadGroupsOnce().subscribe({ error: () => undefined });
   }
 
@@ -761,6 +818,12 @@ export class ChatRoomComponent {
 
   /** Quotes a message in the current room; the composer renders the preview. */
   protected startReply(message: MessageBroadcast): void {
+    // A read-only room has no composer to quote into.
+    if (!this.canSend()) {
+      this.closeContextMenu();
+      return;
+    }
+
     this.replyTarget.set({
       id: message.id,
       room_id: message.room_id,
@@ -1017,9 +1080,9 @@ export class ChatRoomComponent {
   }
 
   /**
-   * Opens the mention dialog. A user mention shows that person's profile; a role
-   * mention lists everyone holding that role; `@all` and an unresolvable user
-   * have no additional information, so the dialog opens empty.
+   * Opens the mention dialog. A user mention shows that person's profile; a group
+   * mention lists everyone in that group; `@all` lists the room's audience and an
+   * unresolvable user has no additional information, so the dialog opens empty.
    *
    * The dialog is imported on demand because `zContent` needs the component type
    * up front, which a `loadComponent` route cannot hand it.
@@ -1032,7 +1095,6 @@ export class ChatRoomComponent {
     );
 
     this.dialogService.create<unknown, MentionDialogData>({
-      zTitle: this.mentionTitle(mention),
       zContent: MentionDialogComponent,
       zData: { mention },
       zHideFooter: true,
@@ -1041,15 +1103,46 @@ export class ChatRoomComponent {
   }
 
   /**
-   * How a chip reads. A role is displayed by its name alone, so the `role:`
-   * prefix stays in the stored message without leaking into the conversation.
+   * How a chip reads. An explicit `@group:<name>` token is displayed by its name
+   * alone, so the prefix stays in the stored message without leaking into the
+   * conversation; a user and a group mention read as typed.
    */
   protected mentionLabel(segment: { value: string; mention: Mention }): string {
     const mention = segment.mention;
-    return mention.kind === 'group' && mention.group ? `@${mention.group}` : segment.value;
+    if (mention.kind === 'group' && mention.group && mention.token.toLowerCase().startsWith('group:')) {
+      return `@${mention.group}`;
+    }
+    return segment.value;
   }
 
-  /** The dialog title: the person's name, the role, or a generic label. */
+  /**
+   * The chip's fill. A group mention carries its group's colour, so the same
+   * group reads the same across the chat, the profile and the admin tables; any
+   * other mention keeps the theme's `--mention` token.
+   */
+  protected mentionColor(mention: Mention): string | null {
+    if (mention.kind !== 'group' || !mention.group) {
+      return null;
+    }
+    return this.userService.findGroup(mention.group)?.color ?? null;
+  }
+
+  /**
+   * Black or white, whichever holds up on the chip's own fill. Group colours are
+   * picked freely in the admin panel, so a fixed white label disappears on a pale
+   * one; the relative luminance decides per colour.
+   */
+  protected mentionForeground(mention: Mention): string {
+    const color = this.mentionColor(mention);
+    if (!color) {
+      return '#ffffff';
+    }
+
+    const luminance = relativeLuminance(color);
+    return luminance === null || luminance > 0.55 ? '#111827' : '#ffffff';
+  }
+
+  /** The dialog title: the person's name, the group, or a generic label. */
   protected mentionTitle(mention: Mention): string {
     if (mention.kind === 'user') {
       const user = mention.userId ? this.userService.getUserById(mention.userId) : undefined;
@@ -1067,17 +1160,17 @@ export class ChatRoomComponent {
   /**
    * Opens the profile of the user whose name was clicked. The dialog is imported
    * on demand for the same reason the mention dialog is: `zContent` needs the
-   * component type up front.
+   * component type up front. Only the public-room call sites pass
+   * `canSendMessage`, since a DM is already the conversation with that person.
    */
-  protected async openUserInfo(userId: string): Promise<void> {
+  protected async openUserInfo(userId: string, canSendMessage = !this.dm()): Promise<void> {
     const { UserInfoDialogComponent } = await import(
       '@/components/dialog/user-info/user-info-dialog.component'
     );
 
     this.dialogService.create<unknown, UserInfoDialogData>({
-      zTitle: 'Perfil',
       zContent: UserInfoDialogComponent,
-      zData: { userId },
+      zData: { userId, canSendMessage },
       zHideFooter: true,
       zWidth: '24rem',
     });
@@ -1101,6 +1194,14 @@ export class ChatRoomComponent {
 
     const roomId = this.roomId();
     if (!roomId) {
+      return;
+    }
+
+    // The composer is locked in a read-only room, but a queued payload — a
+    // parked retry from before the permission changed, say — must not slip past
+    // it. The server refuses the message anyway; this keeps the UI honest.
+    if (!this.canSend()) {
+      this.pendingSend.set(null);
       return;
     }
 
@@ -1193,6 +1294,12 @@ export class ChatRoomComponent {
   protected onTyping(typing: boolean): void {
     const roomId = this.roomId();
     if (!roomId) {
+      return;
+    }
+
+    // A read-only room has no composer to type into, and the server refuses the
+    // message anyway, so no typing frame is relayed for it.
+    if (!this.canSend()) {
       return;
     }
 

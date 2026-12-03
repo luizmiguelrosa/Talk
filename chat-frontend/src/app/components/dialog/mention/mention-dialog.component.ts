@@ -12,17 +12,37 @@ export interface MentionDialogData {
 }
 
 /**
+ * Relative luminance of a `#rrggbb` colour, per the WCAG definition, or null when
+ * the string is not a hex triplet. A group colour is chosen freely in the admin
+ * panel, so the label on top of it cannot be a fixed white.
+ */
+function relativeLuminance(color: string): number | null {
+  const match = /^#?([0-9a-f]{6})$/i.exec(color.trim());
+  if (!match) {
+    return null;
+  }
+
+  const value = Number.parseInt(match[1], 16);
+  const channels = [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff].map(channel => {
+    const ratio = channel / 255;
+    return ratio <= 0.03928 ? ratio / 12.92 : ((ratio + 0.055) / 1.055) ** 2.4;
+  });
+
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+/**
  * Body of the mention dialog. A user mention resolves to a profile; `@all` lists
- * the room's users; a group mention lists everyone belonging to that group; a user who
- * has since left the directory carries no additional information, so the dialog
- * deliberately renders no content.
+ * the room's users; a group mention lists everyone belonging to that group; a user
+ * who has since left the directory carries no additional information, so the
+ * dialog deliberately renders no content.
  */
 @Component({
   selector: 'app-mention-dialog',
   imports: [UserAvatarComponent],
   template: `
     @if (user(); as profile) {
-      <div class="flex items-center gap-3">
+      <div class="flex items-center gap-3 pr-8">
         <span class="relative shrink-0">
           <app-user-avatar
             size="lg"
@@ -55,8 +75,9 @@ export interface MentionDialogData {
             <span class="flex flex-wrap gap-1">
               @for (group of profile.groups; track group.id) {
                 <span
-                  class="rounded-full px-2 py-0.5 text-xs text-white"
+                  class="rounded-full px-2 py-0.5 text-xs"
                   [style.background]="group.color"
+                  [style.color]="chipForeground(group.color)"
                 >
                   {{ group.name }}
                 </span>
@@ -69,8 +90,9 @@ export interface MentionDialogData {
         <dd>
           @if (profile.role) {
             <span
-              class="rounded-full px-2 py-0.5 text-xs text-white"
+              class="rounded-full px-2 py-0.5 text-xs"
               [style.background]="profile.role.color"
+              [style.color]="chipForeground(profile.role.color)"
             >
               {{ profile.role.name }}
             </span>
@@ -109,8 +131,14 @@ export interface MentionDialogData {
       </ul>
     } @else if (mention.kind === 'group') {
       @if (group(); as resolved) {
-        <div class="flex items-center gap-2">
-          <span class="size-3 rounded-full ring-1 ring-border" [style.background]="resolved.color"></span>
+        <div class="flex items-center gap-2 pr-8">
+          <span
+            class="grid size-8 shrink-0 place-items-center rounded-full text-xs font-semibold"
+            [style.background]="resolved.color"
+            [style.color]="chipForeground(resolved.color)"
+          >
+            {{ resolved.name.charAt(0).toUpperCase() }}
+          </span>
           <p class="text-base font-medium">{{ resolved.name }}</p>
           <span class="ml-auto text-xs text-muted-foreground">{{ groupMembers().length }} membro(s)</span>
         </div>
@@ -172,5 +200,11 @@ export class MentionDialogComponent {
 
   protected presence(userId: string): { class: string; label: string } | null {
     return this.userService.presence(userId);
+  }
+
+  /** The initial swatch needs a label colour that survives its own fill. */
+  protected chipForeground(color: string): string {
+    const luminance = relativeLuminance(color);
+    return luminance === null || luminance > 0.55 ? '#111827' : '#ffffff';
   }
 }

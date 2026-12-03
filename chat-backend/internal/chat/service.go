@@ -20,6 +20,10 @@ type Service interface {
 	// GetMessage resolves one message by id. A cross-room reply needs it: the
 	// composer in the DM can only carry the id of the message it quotes.
 	GetMessage(ctx context.Context, userID string, messageID int64) (*models.MessageBroadcast, error)
+	// CanViewRoom reports whether a user may read a public room. Broadcast needs
+	// it: a public room is delivered to every connected client, which would
+	// otherwise hand a restricted room's messages to users without `room.view`.
+	CanViewRoom(ctx context.Context, userID, roomID string) (bool, error)
 	CreateChannel(ctx context.Context, input models.CreateRoomInput) (models.RoomResponse, error)
 	GetAvailableChannels(ctx context.Context, userID string) ([]models.RoomResponse, error)
 	CreateDM(ctx context.Context, userID string, input models.CreateDMInput) (models.RoomResponse, error)
@@ -295,6 +299,11 @@ func (s *chatService) GetRoomHistory(ctx context.Context, userID string, roomID 
 	return messages, nil
 }
 
+// CanViewRoom exposes the per-room read check to the broadcast path.
+func (s *chatService) CanViewRoom(ctx context.Context, userID, roomID string) (bool, error) {
+	return s.permissions.CanViewRoom(ctx, userID, roomID)
+}
+
 func (s *chatService) CreateChannel(ctx context.Context, input models.CreateRoomInput) (models.RoomResponse, error) {
 	roomName := strings.TrimSpace(input.Name)
 
@@ -311,10 +320,14 @@ func (s *chatService) CreateChannel(ctx context.Context, input models.CreateRoom
 		return models.RoomResponse{}, err
 	}
 
+	// The creator of a channel is an admin-side operator, so the room they just
+	// made is writable for them; the same holds for a DM, whose two participants
+	// are the only users who can reach it.
 	return models.RoomResponse{
-			ID:   roomID,
-			Name: roomName,
-			IsDM: input.IsDM,
+			ID:      roomID,
+			Name:    roomName,
+			IsDM:    input.IsDM,
+			CanSend: true,
 		},
 		nil
 }
@@ -326,16 +339,26 @@ func (s *chatService) GetAvailableChannels(ctx context.Context, userID string) (
 	}
 
 	// A room with explicit permissions is only listed for someone who may view
-	// it, so a restricted room does not advertise itself in the room list.
+	// it, so a restricted room does not advertise itself in the room list. Send
+	// access travels with each entry for the same reason it is checked on submit:
+	// a restricted room can be readable and not writable.
 	visible := make([]models.RoomResponse, 0, len(rooms))
 	for _, room := range rooms {
 		allowed, err := s.permissions.CanViewRoom(ctx, userID, room.ID)
 		if err != nil {
 			return nil, err
 		}
-		if allowed {
-			visible = append(visible, room)
+		if !allowed {
+			continue
 		}
+
+		canSend, err := s.permissions.CanSendRoom(ctx, userID, room.ID)
+		if err != nil {
+			return nil, err
+		}
+
+		room.CanSend = canSend
+		visible = append(visible, room)
 	}
 	return visible, nil
 }
@@ -362,9 +385,10 @@ func (s *chatService) CreateDM(ctx context.Context, userID string, input models.
 	}
 
 	return models.RoomResponse{
-		ID:   roomID,
-		Name: roomName,
-		IsDM: true,
+		ID:      roomID,
+		Name:    roomName,
+		IsDM:    true,
+		CanSend: true,
 	}, nil
 }
 

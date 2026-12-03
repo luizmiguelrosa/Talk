@@ -5,9 +5,9 @@ import { ApiService } from './api.service';
 
 /**
  * The general permissions the signed-in user holds, resolved once from
- * `GET /me/permissions`. A role holding `admin.all` is treated as holding every
- * key, which is why the wildcard is checked here rather than duplicated in every
- * caller.
+ * `GET /me/permissions`. Permissions come from the groups the user belongs to,
+ * and a group holding `admin.all` is treated as holding every key, which is why
+ * the wildcard is checked here rather than duplicated in every caller.
  */
 @Injectable({ providedIn: 'root' })
 export class PermissionService {

@@ -4,6 +4,12 @@ interface RoomResponse {
   id: string;
   name: string;
   is_dm: boolean; // true for DM rooms
+  /**
+   * Whether the signed-in user may post here. A public room can be readable and
+   * not writable, so the composer is disabled from this flag instead of letting
+   * a message be typed and then rejected by the server.
+   */
+  can_send: boolean;
 }
 
 /** A DM room plus the participant on the other side of it. */

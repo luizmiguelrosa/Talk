@@ -1,6 +1,6 @@
 [package]
 name = "talk"
-version = "1.3.0"
+version = "1.3.1"
 description = "Talk — lightweight internal chat client"
 authors = ["Luiz Miguel Rosa Lazarini Rubio"]
 edition = "2021"

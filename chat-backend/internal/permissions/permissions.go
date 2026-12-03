@@ -4,7 +4,7 @@ import (
 	"context"
 )
 
-// General permission keys. They are granted to a role and checked by the admin
+// General permission keys. They are granted to a group and checked by the admin
 // endpoints and by the client, which uses the same strings to decide what to
 // show.
 const (
@@ -38,7 +38,7 @@ var Catalog = []Definition{
 }
 
 // IsKnownGeneral reports whether a key belongs to the general catalog. It keeps
-// an arbitrary string out of the role_permissions table.
+// an arbitrary string out of the group_permissions table.
 func IsKnownGeneral(key string) bool {
 	if key == AdminAll {
 		return true

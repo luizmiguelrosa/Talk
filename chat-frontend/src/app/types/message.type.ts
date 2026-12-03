@@ -1,4 +1,4 @@
-export interface MessageBroadcast {
+interface MessageBroadcast {
   /** The stored row id. A reply references it and the view scrolls to it. */
   id: number;
   room_id: string;
@@ -15,7 +15,7 @@ export interface MessageBroadcast {
  * The quoted message a reply carries: enough to render the preview, plus the
  * room it lives in so a click can navigate back to it.
  */
-export interface ReplyReference {
+interface ReplyReference {
   id: number;
   room_id: string;
   author: string;
@@ -29,7 +29,7 @@ export interface ReplyReference {
  * else downloads), and the hash the client recomputes to verify the download
  * arrived intact.
  */
-export interface FileAttachment {
+interface FileAttachment {
   file_name: string;
   path: string;
   hash: string;
@@ -42,7 +42,7 @@ export interface FileAttachment {
 }
 
 /** What an upload returns: the id to reference in a message, plus its metadata. */
-export interface FileResponse {
+interface FileResponse {
   id: string;
   file_name: string;
   path: string;
@@ -51,14 +51,14 @@ export interface FileResponse {
 }
 
 /** One message of a batch send; a file message references an uploaded file id. */
-export interface BatchMessageInput {
+interface BatchMessageInput {
   content: string;
   is_file?: boolean;
   file_id?: string;
   reply_to_id?: number | null;
 }
 
-export interface IncomingMessage {
+interface IncomingMessage {
   room_id: string; // min 3 chars
   content: string; // max 500 chars
   reply_to_id?: number | null;
@@ -68,7 +68,7 @@ export interface IncomingMessage {
  * A typing-state change relayed over the socket. The `type` tag keeps it from
  * being mistaken for a message broadcast, which has no `type`.
  */
-export interface TypingBroadcast {
+interface TypingBroadcast {
   type: 'typing';
   room_id: string;
   author: string; // User ID of the sender

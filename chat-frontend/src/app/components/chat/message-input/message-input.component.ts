@@ -24,7 +24,6 @@ import { UserAvatarComponent } from '@/components/shared/user-avatar/user-avatar
 
 import { AuthService } from '@/services/auth.service';
 import { UserService } from '@/services/user.service';
-import type { ReplyReference } from '@/types/message.type';
 
 /** A file staged for sending, with the bits its card needs to render. */
 interface StagedFile {
@@ -58,6 +57,10 @@ interface MentionOption {
 
 /** How many autocomplete rows are offered at once. */
 const MAX_MENTION_OPTIONS = 8;
+/** Above this length the composer shows the remaining-character counter. */
+const COUNTER_VISIBLE_AFTER = 400;
+/** A mention token cannot carry whitespace, so only these names are offered. */
+const MENTION_SAFE_NAME = /^[A-Za-z0-9._-]+$/;
 
 function formatLabel(file: File): string {
   const extension = file.name.split('.').pop()?.toUpperCase() ?? '';
@@ -65,11 +68,18 @@ function formatLabel(file: File): string {
   return extension || subtype || 'FILE';
 }
 
+/**
+ * The message composer. Typing `@` opens an autocomplete above the field: a bare
+ * `@` lists `@all`, the groups, and the directory, and each further character
+ * narrows the list. Arrow keys move the highlight, Enter or Tab accepts, Escape
+ * dismisses. Enter in the field sends and Shift+Enter breaks the line.
+ */
 @Component({
   selector: 'chat-message-input',
   standalone: true,
   imports: [NgIcon, ZardButtonComponent, ZardTextareaComponent, UserAvatarComponent],
   host: {
+    class: 'block shrink-0 border-t bg-background/60 p-3 sm:p-4',
     '(paste)': 'onPaste($event)',
     '(dragover)': 'onDragOver($event)',
     '(dragleave)': 'onDragLeave($event)',
@@ -79,126 +89,162 @@ function formatLabel(file: File): string {
     '[class.ring-primary]': 'dragging()',
   },
   template: `
-    <div class="flex flex-col gap-2">
+    <div class="flex w-full flex-col gap-2">
+      @if (disabled() && disabledReason(); as reason) {
+        <!-- A read-only room keeps its history visible but refuses input, so the
+             reason stands in place of the composer controls. -->
+        <div class="flex items-center justify-center gap-2 rounded-md bg-muted px-3 py-2.5 text-sm text-muted-foreground">
+          {{ reason }}
+        </div>
+      } @else {
       @if (replyTo(); as reply) {
+        <!-- The quoted message sits above the field; cancelling drops it without
+             touching what is already typed. -->
         <div class="flex items-center gap-2 rounded-md bg-muted p-2">
-          <div class="flex items-center gap-2">
-            <span class="text-xs font-medium text-muted-foreground">Respondendo a</span>
-            <span class="truncate text-sm">{{ quoteAuthor(reply) }}</span>
-            <span class="truncate text-xs text-muted-foreground">{{ quoteText(reply) }}</span>
+          <div class="flex min-w-0 flex-1 items-center gap-2">
+            <span class="shrink-0 text-xs font-medium text-muted-foreground">Respondendo a</span>
+            <span class="shrink-0 truncate text-sm">{{ quoteAuthor(reply) }}</span>
+            <span class="min-w-0 truncate text-xs text-muted-foreground">{{ quoteText(reply) }}</span>
           </div>
-          <button z-button zType="ghost" zSize="icon-sm" (click)="cancelReply.emit()">
+          <button
+            z-button
+            zType="ghost"
+            zSize="icon-sm"
+            type="button"
+            class="shrink-0"
+            aria-label="Cancelar resposta"
+            title="Cancelar resposta"
+            (click)="cancelReply.emit()"
+          >
             <ng-icon name="lucideX" class="size-4" />
           </button>
         </div>
       }
 
       @if (files().length > 0) {
+        <!-- Staged attachments sit above the field, each removable on its own. -->
         <ul class="flex flex-wrap gap-2">
-          @for (file of files(); track file.id) {
-            <li class="flex items-center gap-2 rounded-md bg-muted p-1.5">
-              <button z-button zType="ghost" zSize="icon-sm" (click)="removeFile(file.id)">
-                <ng-icon name="lucideX" class="size-4" />
-              </button>
-              @if (file.previewUrl; as url) {
-                <div class="relative size-12 shrink-0 rounded overflow-hidden">
-                  <img [src]="url" [alt]="file.label" class="size-full object-cover" />
+          @for (item of files(); track item.id) {
+            <li class="flex w-24 flex-col overflow-hidden rounded-lg border bg-card">
+              <div class="relative">
+                <button
+                  type="button"
+                  class="absolute top-1 right-1 z-10 grid size-5 place-items-center rounded-full bg-background/80 text-muted-foreground shadow-sm transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                  [attr.aria-label]="'Remover ' + item.file.name"
+                  [attr.title]="'Remover ' + item.file.name"
+                  (click)="removeFile(item.id)"
+                >
+                  <ng-icon name="lucideX" class="size-3" />
+                </button>
+
+                <div class="grid h-16 w-full place-items-center overflow-hidden bg-muted">
+                  @if (item.previewUrl; as url) {
+                    <img [src]="url" [alt]="item.file.name" class="size-full object-cover" />
+                  } @else {
+                    <span class="text-xs font-semibold tracking-wide text-muted-foreground">{{ item.label }}</span>
+                  }
                 </div>
-              } @else {
-                <span class="flex size-12 shrink-0 items-center justify-center rounded bg-muted/50 text-xs font-medium text-muted-foreground">
-                  {{ file.label }}
-                </span>
-              }
-              <span class="truncate text-sm">{{ file.file.name }}</span>
+              </div>
+
+              <span class="truncate px-1.5 py-1 text-[10px] text-muted-foreground">{{ item.file.name }}</span>
             </li>
           }
         </ul>
       }
 
-      <div class="relative flex-1">
-        <!-- Anchored to the field's own box so the list opens directly above it. -->
-        @if (mentionQuery() && mentionOptions().length > 0) {
-          <ul
-            class="absolute bottom-full left-0 z-20 mb-2 max-h-64 w-72 overflow-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
-            role="listbox"
-            aria-label="Menções"
-          >
-            @for (option of mentionOptions(); track option.token; let i = $index) {
-              <li role="presentation">
-                <button
-                  type="button"
-                  role="option"
-                  [attr.aria-selected]="i === selectedIndex()"
-                  class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground"
-                  [class.bg-accent]="i === selectedIndex()"
-                  [class.text-accent-foreground]="i === selectedIndex()"
-                  (mousedown)="selectMention(option, $event)"
-                >
-                  @if (option.userId; as userId) {
-                    <app-user-avatar [userId]="userId" [name]="option.label" />
-                  } @else {
-                    <span
-                      class="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold text-muted-foreground"
-                    >
-                      <ng-icon name="lucideUsers" class="size-3.5" />
-                    </span>
-                  }
-                  <span class="min-w-0 flex-1 truncate">{{ option.label }}</span>
-                  <span class="shrink-0 truncate text-xs text-muted-foreground">{{ option.detail }}</span>
-                </button>
-              </li>
-            }
-          </ul>
-        }
-
-        <input
-          type="hidden"
-          [value]="value()"
-          (input)="onInput($event)"
-        />
+      <div class="flex items-end gap-2">
+        <input #picker type="file" multiple hidden (change)="onFilesPicked($event)" />
 
         <button
           z-button
           zType="ghost"
-          zSize="icon-sm"
-          class="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-          (click)="openPicker()"
+          zSize="icon-lg"
+          zShape="circle"
+          type="button"
+          class="mb-0.5 shrink-0"
           aria-label="Anexar arquivo"
+          title="Anexar arquivo"
+          (click)="openPicker()"
         >
-          <ng-icon name="lucidePaperclip" class="size-5" />
+          <ng-icon name="lucidePaperclip" />
         </button>
 
-        <div class="relative flex-1">
+        <div class="relative min-w-0 flex-1">
+          <!-- Anchored to the field's own box so the list opens directly above it.
+               Mousedown is prevented on a row, so choosing one does not blur the
+               field and close the list before the selection is applied. -->
+          @if (mentionQuery() && mentionOptions().length > 0) {
+            <ul
+              class="absolute bottom-full left-0 z-20 mb-2 max-h-64 w-72 overflow-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
+              role="listbox"
+              aria-label="Menções"
+            >
+              @for (option of mentionOptions(); track option.token; let i = $index) {
+                <li role="presentation">
+                  <button
+                    type="button"
+                    role="option"
+                    [attr.aria-selected]="i === selectedIndex()"
+                    class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+                    [class.bg-accent]="i === selectedIndex()"
+                    [class.text-accent-foreground]="i === selectedIndex()"
+                    (mousedown)="selectMention(option, $event)"
+                  >
+                    @if (option.userId; as userId) {
+                      <app-user-avatar [userId]="userId" [name]="option.label" />
+                    } @else {
+                      <span
+                        class="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold text-muted-foreground"
+                      >
+                        <ng-icon name="lucideUsers" class="size-3.5" />
+                      </span>
+                    }
+                    <span class="min-w-0 flex-1 truncate">{{ option.label }}</span>
+                    <span class="shrink-0 truncate text-xs text-muted-foreground">{{ option.detail }}</span>
+                  </button>
+                </li>
+              }
+            </ul>
+          }
+
           <textarea
             z-textarea
             #field
-            class="w-full min-h-[48px] max-h-64 pr-12"
+            rows="1"
+            class="max-h-32 min-h-11 w-full resize-none rounded-2xl py-2.5"
             [value]="value()"
             (input)="onInput($event)"
             (keydown)="onKeydown($event)"
             (keyup)="onCaretMove()"
             (click)="onCaretMove()"
-            placeholder="Mensagem"
+            (blur)="closeMentions()"
+            placeholder="Escreva uma mensagem..."
             aria-label="Mensagem"
             [disabled]="disabled()"
           ></textarea>
-
-          <button
-            z-button
-            zType="ghost"
-            zSize="icon-sm"
-            class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            [disabled]="!canSend()"
-            (click)="submit()"
-            aria-label="Enviar"
-          >
-            <ng-icon name="lucideSend" class="size-5" />
-          </button>
         </div>
+
+        <button
+          z-button
+          zType="default"
+          zSize="icon-lg"
+          zShape="circle"
+          type="button"
+          class="mb-0.5 shrink-0"
+          aria-label="Enviar"
+          title="Enviar"
+          [zDisabled]="!canSend()"
+          (click)="submit()"
+        >
+          <ng-icon name="lucideSend" />
+        </button>
       </div>
 
-      @if (overLimit()) {
-        <p class="text-xs text-destructive">A mensagem excede o limite de 500 caracteres.</p>
+      @if (value().length > counterVisibleAfter) {
+        <p class="w-full text-right text-xs tabular-nums" [class.text-destructive]="overLimit()">
+          {{ value().length }}/{{ maxLength }}
+        </p>
+      }
       }
     </div>
   `,
@@ -211,29 +257,47 @@ export class MessageInputComponent implements OnDestroy {
   private readonly injector = inject(Injector);
 
   readonly disabled = input(false);
+  /**
+   * Why the composer is locked, shown above the field. It is only set when the
+   * room refuses messages — a read-only public room — so the user is told the
+   * conversation is only visible to them instead of finding a dead field.
+   */
+  readonly disabledReason = input<string | null>(null);
+  /** A direct message has no audience for `@all`, so it is not offered there. */
   readonly isDm = input(false);
   readonly replyTo = input<ReplyReference | null>(null);
   readonly send = output<OutgoingMessage>();
+  /** Emitted on every keystroke; the room throttles it into typing frames. */
   readonly typing = output<boolean>();
   readonly cancelReply = output<void>();
+
+  protected readonly counterVisibleAfter = COUNTER_VISIBLE_AFTER;
+  protected readonly maxLength = 500;
 
   protected readonly value = signal('');
   protected readonly files = signal<StagedFile[]>([]);
   protected readonly dragging = signal(false);
   protected readonly mentionQuery = signal<MentionQuery | null>(null);
   protected readonly selectedIndex = signal(0);
+
   private readonly picker = viewChild<ElementRef<HTMLInputElement>>('picker');
   private readonly field = viewChild<ElementRef<HTMLTextAreaElement>>('field');
   private nextFileId = 0;
-  protected readonly overLimit = computed(() => this.value().length > 500);
-  protected readonly canSend = computed(() => this.value().trim().length > 0 && !this.overLimit() && !this.disabled());
+
+  protected readonly overLimit = computed(() => this.value().length > this.maxLength);
+
+  /** A file alone is a valid send: its caption may be empty. */
+  protected readonly canSend = computed(
+    () =>
+      (this.value().trim().length > 0 || this.files().length > 0) && !this.overLimit() && !this.disabled(),
+  );
 
   /**
    * The rows offered for the current query. `@all` comes first and is a candidate
-   * while the term is a prefix of it, so a bare `@` lists it alongside the
-   * people; a group is offered as `@group:<name>`; everyone else is matched on
-   * username or display name. A direct message has no audience for `@all`, so it
-   * is left out there.
+   * while the term is a prefix of it, so a bare `@` lists it alongside the rest;
+   * a group is offered as `@group:<name>`; everyone else is matched on username
+   * or display name. A direct message has no audience for `@all`, so it is left
+   * out there.
    */
   protected readonly mentionOptions = computed<MentionOption[]>(() => {
     const query = this.mentionQuery();
@@ -252,14 +316,17 @@ export class MessageInputComponent implements OnDestroy {
     for (const group of this.userService.groups()) {
       // A mention token cannot carry whitespace, so a group name with a space is
       // not offered: typing it would chip only the first word.
-      if (!/^[A-Za-z0-9._-]+$/.test(group.name)) {
+      if (!MENTION_SAFE_NAME.test(group.name)) {
         continue;
       }
 
-      const token = `group:${group.name}`;
-      if (token.toLowerCase().includes(term)) {
+      // The token is the bare name, matching how the segmenter resolves a group
+      // and how `@role:` used to read. The stored message therefore carries
+      // `@Admin`, not `@group:Admin`.
+      const lowerName = group.name.toLowerCase();
+      if (term === '' || lowerName.includes(term)) {
         options.push({
-          token,
+          token: group.name,
           label: group.name,
           detail: 'Mencionar grupo',
           kind: 'group',
@@ -289,56 +356,72 @@ export class MessageInputComponent implements OnDestroy {
   });
 
   constructor() {
-    // The directory backs the autocomplete. The room view loads it too, and
-    // `loadOnce` makes the second call a no-op once it has landed.
+    // The directory and the group roster back the autocomplete. The room view
+    // loads both too, and `loadOnce` makes the second call a no-op.
     this.userService.loadOnce().subscribe({ error: () => undefined });
     this.userService.loadGroupsOnce().subscribe({ error: () => undefined });
   }
 
   ngOnDestroy(): void {
-    if (this.picker()) {
-      this.picker()!.nativeElement.remove();
-    }
+    this.releasePreviews();
   }
 
   protected onInput(event: Event): void {
     const textarea = event.target as HTMLTextAreaElement;
     this.value.set(textarea.value);
-    this.refreshMentionQuery();
+    this.refreshMentionQuery(textarea);
+    this.typing.emit(textarea.value.length > 0);
   }
 
+  /** Re-reads the mention under the caret after the caret itself moved. */
   protected onCaretMove(): void {
     const textarea = this.field()?.nativeElement;
     if (!textarea) {
       return;
     }
-    const caret = textarea.selectionStart;
-    this.mentionQuery.set(activeMentionQuery(this.value(), caret));
+    this.refreshMentionQuery(textarea);
   }
 
   protected onKeydown(event: KeyboardEvent): void {
     const options = this.mentionOptions();
-    const open = options.length > 0 && this.mentionQuery() !== null;
+    const open = this.mentionQuery() !== null && options.length > 0;
 
-    if (!open) {
-      return;
+    if (open) {
+      switch (event.key) {
+        case 'ArrowDown':
+          event.preventDefault();
+          this.moveSelection(1);
+          return;
+        case 'ArrowUp':
+          event.preventDefault();
+          this.moveSelection(-1);
+          return;
+        case 'Enter':
+        case 'Tab':
+          event.preventDefault();
+          this.selectMention(options[this.selectedIndex()] ?? options[0], event);
+          return;
+        case 'Escape':
+          event.preventDefault();
+          this.closeMentions();
+          return;
+      }
     }
 
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      this.moveSelection(1);
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      this.moveSelection(-1);
-    } else if (event.key === 'Enter' || event.key === 'Tab') {
-      event.preventDefault();
-      this.selectMention(options[this.selectedIndex()], event);
-    } else if (event.key === 'Escape') {
-      this.closeMentions();
+      this.submit();
     }
   }
 
-  protected selectMention(option: MentionOption, event: MouseEvent | KeyboardEvent): void {
+  /**
+   * Replaces the token under the caret with the chosen mention. The caret is
+   * restored after the value binding rewrites the field, which would otherwise
+   * leave it at the end of the text.
+   */
+  protected selectMention(option: MentionOption, event: Event): void {
+    // Keeps focus in the field: a plain click would blur it and close the list
+    // before the selection is applied.
     event.preventDefault();
 
     const query = this.mentionQuery();
@@ -350,19 +433,19 @@ export class MessageInputComponent implements OnDestroy {
     const before = value.slice(0, query.start);
     const after = value.slice(query.end);
     const inserted = `@${option.token} `;
-    const next = before + inserted + after;
-    const caret = query.start + inserted.length;
+    const next = `${before}${inserted}${after}`;
 
     this.value.set(next);
     this.closeMentions();
+    this.typing.emit(true);
 
-    // Restore caret after the value update.
+    const caret = before.length + inserted.length;
     afterNextRender(
       () => {
         const textarea = this.field()?.nativeElement;
         if (textarea) {
-          textarea.setSelectionRange(caret, caret);
           textarea.focus();
+          textarea.setSelectionRange(caret, caret);
         }
       },
       { injector: this.injector },
@@ -370,8 +453,12 @@ export class MessageInputComponent implements OnDestroy {
   }
 
   protected closeMentions(): void {
-    this.mentionQuery.set(null);
-    this.selectedIndex.set(0);
+    if (this.mentionQuery() !== null) {
+      this.mentionQuery.set(null);
+    }
+    if (this.selectedIndex() !== 0) {
+      this.selectedIndex.set(0);
+    }
   }
 
   protected quoteText(message: ReplyReference): string {
@@ -381,86 +468,122 @@ export class MessageInputComponent implements OnDestroy {
     return message.content.slice(0, 60);
   }
 
+  /** The quoted message's author: the directory resolves everyone but the sender. */
   protected quoteAuthor(message: ReplyReference): string {
-    return message.author ? 'Outro' : 'Você';
+    if (!message.author) {
+      return 'Você';
+    }
+    if (message.author === this.authService.getUserId()) {
+      return 'Você';
+    }
+    return this.userService.displayName(message.author);
   }
 
   protected submit(): void {
+    // Belt and braces: the template already hides the controls and disables the
+    // field, but a staged payload must never leave a read-only room.
+    if (this.disabled()) {
+      return;
+    }
+
     const content = this.value().trim();
-    if (!content || this.overLimit()) {
+    if ((!content && this.files().length === 0) || this.overLimit()) {
       return;
     }
 
     this.send.emit({
       content,
-      files: this.files().map(f => f.file),
+      files: this.files().map(item => item.file),
       replyToId: this.replyTo()?.id ?? null,
     });
 
     this.value.set('');
-    this.files.set([]);
+    this.closeMentions();
+    this.clearFiles();
     this.typing.emit(false);
   }
 
+  /** Ctrl+V: a file on the clipboard is staged instead of pasted as text. */
   protected onPaste(event: ClipboardEvent): void {
-    const files = Array.from(event.clipboardData?.files ?? []);
-    if (files.length > 0) {
-      this.addFiles(files);
+    if (this.disabled()) {
+      return;
     }
+
+    const files = Array.from(event.clipboardData?.files ?? []);
+    if (files.length === 0) {
+      return;
+    }
+
+    event.preventDefault();
+    this.addFiles(files);
   }
 
   protected onDragOver(event: DragEvent): void {
+    if (this.disabled()) {
+      return;
+    }
+
+    // Only claim the drop when files are being dragged, so dragging selected
+    // text into the textarea still behaves normally.
+    if (!event.dataTransfer || !Array.from(event.dataTransfer.types).includes('Files')) {
+      return;
+    }
+
     event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
     this.dragging.set(true);
   }
 
   protected onDragLeave(event: DragEvent): void {
-    event.preventDefault();
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    if (
-      event.clientX < rect.left ||
-      event.clientX > rect.right ||
-      event.clientY < rect.top ||
-      event.clientY > rect.bottom
-    ) {
-      this.dragging.set(false);
+    // dragleave also fires while moving between child elements; only clear the
+    // highlight once the pointer has actually left the composer.
+    const next = event.relatedTarget as Node | null;
+    if (next && (event.currentTarget as Node).contains(next)) {
+      return;
     }
+
+    this.dragging.set(false);
   }
 
   protected onDrop(event: DragEvent): void {
     event.preventDefault();
     this.dragging.set(false);
+
     const files = Array.from(event.dataTransfer?.files ?? []);
-    this.addFiles(files);
+    if (files.length > 0) {
+      this.addFiles(files);
+    }
   }
 
   protected openPicker(): void {
+    if (this.disabled()) {
+      return;
+    }
+
     this.picker()?.nativeElement.click();
   }
 
   protected onFilesPicked(event: Event): void {
     const input = event.target as HTMLInputElement;
-    if (input.files && input.files.length > 0) {
-      this.addFiles(Array.from(input.files));
-    }
+    this.addFiles(Array.from(input.files ?? []));
+    // Reset so picking the same file again still fires a change event.
     input.value = '';
   }
 
   protected removeFile(id: number): void {
-    const removed = this.files().find(f => f.id === id);
+    const removed = this.files().find(item => item.id === id);
     if (removed?.previewUrl) {
       URL.revokeObjectURL(removed.previewUrl);
     }
-    this.files.update(current => current.filter(f => f.id !== id));
+
+    this.files.update(current => current.filter(item => item.id !== id));
   }
 
-  private refreshMentionQuery(): void {
-    const textarea = this.field()?.nativeElement;
-    if (!textarea) {
-      return;
-    }
-    const caret = textarea.selectionStart;
-    this.mentionQuery.set(activeMentionQuery(this.value(), caret));
+  private refreshMentionQuery(textarea: HTMLTextAreaElement): void {
+    const caret = textarea.selectionStart ?? textarea.value.length;
+    this.mentionQuery.set(activeMentionQuery(textarea.value, caret));
+    // A new query means a new list, so the highlight starts at the top.
+    this.selectedIndex.set(0);
   }
 
   private moveSelection(delta: number): void {
@@ -468,35 +591,30 @@ export class MessageInputComponent implements OnDestroy {
     if (count === 0) {
       return;
     }
-    this.selectedIndex.update(current => (current + delta + count) % count);
+
+    this.selectedIndex.update(index => (index + delta + count) % count);
   }
 
   private addFiles(files: File[]): void {
-    const staged = files.map(file => {
-      const id = this.nextFileId++;
-      let previewUrl: string | null = null;
-      if (file.type.startsWith('image/')) {
-        previewUrl = URL.createObjectURL(file);
-      }
-      const label = formatLabel(file);
-      return { id, file, previewUrl, label };
-    });
+    const staged = files.map(file => ({
+      id: this.nextFileId++,
+      file,
+      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
+      label: formatLabel(file),
+    }));
+
     this.files.update(current => [...current, ...staged]);
   }
 
   private clearFiles(): void {
-    for (const file of this.files()) {
-      if (file.previewUrl) {
-        URL.revokeObjectURL(file.previewUrl);
-      }
-    }
+    this.releasePreviews();
     this.files.set([]);
   }
 
   private releasePreviews(): void {
-    for (const file of this.files()) {
-      if (file.previewUrl) {
-        URL.revokeObjectURL(file.previewUrl);
+    for (const item of this.files()) {
+      if (item.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
       }
     }
   }

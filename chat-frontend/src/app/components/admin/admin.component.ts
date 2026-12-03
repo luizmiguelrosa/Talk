@@ -119,7 +119,7 @@ export class AdminComponent {
       path: '/admin/permissions',
       label: 'Permissões',
       icon: 'lucideKeyRound',
-      visible: this.permissionService.can('roles.manage'),
+      visible: this.permissionService.can('groups.manage'),
     },
   ]);
 }

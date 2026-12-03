@@ -1,6 +1,6 @@
 import { Injectable, effect, inject, signal } from '@angular/core';
 
-import { mentionsUser, findMentionTokens } from '@/shared/utils/mentions';
+import { mentionsUser } from '@/shared/utils/mentions';
 
 import { AuthService } from './auth.service';
 import { ConversationService } from './conversation.service';
@@ -87,29 +87,16 @@ export class MentionService {
   mentionsMe(message: MessageBroadcast): boolean {
     const username = this.authService.getUsername();
     const userId = this.authService.getUserId();
-    const groupNames = new Set(
-      (this.authService.getCurrentUser()?.groups ?? []).map(group => group.name.toLowerCase()),
-    );
     if (!username || message.author === userId) {
       return false;
     }
 
+    const groupNames = new Set(
+      (this.authService.getCurrentUser()?.groups ?? []).map(group => group.name.toLowerCase()),
+    );
     const isDm = this.conversations.dms().some(dm => dm.id === message.room_id);
-    if (mentionsUser(message.content, username, { allowAll: !isDm })) {
-      return true;
-    }
 
-    // `@group:<name>` names everyone belonging to that group. The signed-in group set
-    // comes from the session, so the directory is not needed to answer this.
-    const groupPrefix = 'group:';
-    for (const { token } of findMentionTokens(message.content)) {
-      const lower = token.toLowerCase();
-      if (lower.startsWith(groupPrefix) && groupNames.has(lower.slice(groupPrefix.length))) {
-        return true;
-      }
-    }
-
-    return false;
+    return mentionsUser(message.content, username, { allowAll: !isDm }, groupNames);
   }
 
   unreadFor(roomId: string): number {

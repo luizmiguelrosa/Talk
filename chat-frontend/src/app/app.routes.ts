@@ -41,6 +41,9 @@ export const routes: Routes = [
         children: [
           {
             path: ':id',
+            // The kind is declared here so the room view can tell a public room
+            // from a DM without waiting for the DM list to load.
+            data: { roomKind: 'public' },
             loadComponent: () => import('./components/chat/chat-room/chat-room.component').then(m => m.ChatRoomComponent),
           },
         ],
@@ -51,6 +54,7 @@ export const routes: Routes = [
       },
       {
         path: 'room/:id',
+        data: { roomKind: 'dm' },
         loadComponent: () => import('./components/chat/chat-room/chat-room.component').then(m => m.ChatRoomComponent),
       },
     ],
@@ -93,7 +97,9 @@ export const routes: Routes = [
       },
       {
         path: 'permissions',
-        canActivate: [adminCategoryGuard('roles.manage')],
+        // The category grants general keys to groups, so it follows the group
+        // capability rather than the display-role one.
+        canActivate: [adminCategoryGuard('groups.manage')],
         loadComponent: () =>
           import('./components/admin/permissions/permissions-admin.component').then(
             m => m.PermissionsAdminComponent,

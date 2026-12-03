@@ -176,6 +176,10 @@ func (r *postgresRepository) ListUserDMs(ctx context.Context, userID string) ([]
 				ID:   row.ID,
 				Name: row.Name,
 				IsDM: row.IsDm,
+				// A DM is writable by definition: the row only exists for this
+				// user because they are one of its two participants, and
+				// ResolveRoomAccess rejects anyone else.
+				CanSend: true,
 			},
 			OtherUserID:   row.OtherUserID,
 			OtherUsername: row.OtherUsername,

@@ -2,7 +2,8 @@
  * The kinds of mention a message can carry.
  *
  * - `user` — `@username`, one person from the directory.
- * - `group` — `@group:<name>`, everyone who belongs to that group.
+ * - `group` — `@name`, everyone who belongs to that group. The explicit
+ *             `@group:<name>` form is still understood for older messages.
  * - `all`  — `@all`, every participant of the room.
  */
 type MentionKind = 'user' | 'group' | 'all';

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -22,7 +21,9 @@ const (
 	DefaultSystemUsername = "system"
 	DefaultSystemPassword = "system1234"
 	DefaultSystemName     = "System"
-	systemRoleID          = "role-admin"
+	// Permissions are borne by groups, so the bootstrap account has to join the
+	// seeded Admin group; the display role grants nothing.
+	systemGroupID = "group-admin"
 )
 
 // EnsureSystemUser creates the bootstrap account when the database has no live
@@ -71,15 +72,16 @@ func EnsureSystemUser(ctx context.Context, pool *pgxpool.Pool) (bool, string, er
 			return false, "", err
 		}
 
-		// Reviving must restore admin access, which is the display role;
-		// the legacy `users.role` label no longer grants anything.
+		// Reviving must restore admin access. Permissions come from group
+		// membership, so the account rejoins the seeded Admin group; the legacy
+		// `users.role` label no longer grants anything.
 		revived, err := q.GetUserByUsername(ctx, username)
 		if err != nil {
 			return false, "", err
 		}
-		if err := q.SetUserRole(ctx, sqlc.SetUserRoleParams{
-			ID:     revived.ID,
-			RoleID: pgtype.Text{String: systemRoleID, Valid: true},
+		if err := q.AddGroupMember(ctx, sqlc.AddGroupMemberParams{
+			UserID:  revived.ID,
+			GroupID: systemGroupID,
 		}); err != nil {
 			return false, "", err
 		}
@@ -98,9 +100,9 @@ func EnsureSystemUser(ctx context.Context, pool *pgxpool.Pool) (bool, string, er
 	}); err != nil {
 		return false, "", err
 	}
-	if err := q.SetUserRole(ctx, sqlc.SetUserRoleParams{
-		ID:     id,
-		RoleID: pgtype.Text{String: systemRoleID, Valid: true},
+	if err := q.AddGroupMember(ctx, sqlc.AddGroupMemberParams{
+		UserID:  id,
+		GroupID: systemGroupID,
 	}); err != nil {
 		return false, "", err
 	}

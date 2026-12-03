@@ -17,11 +17,37 @@ import { UserService } from '@/services/user.service';
 /** The user a conversation view asked the profile dialog to show. */
 export interface UserInfoDialogData {
   userId: string;
+  /**
+   * Whether the profile was opened from a public room. A direct message already
+   * is the conversation with this person, so "Enviar mensagem" is only offered
+   * where it would open something new.
+   */
+  canSendMessage?: boolean;
+}
+
+/**
+ * Relative luminance of a `#rrggbb` colour, per the WCAG definition, or null when
+ * the string is not a hex triplet. A group or role colour is chosen freely in the
+ * admin panel, so its chip cannot use a fixed white label.
+ */
+function relativeLuminance(color: string): number | null {
+  const match = /^#?([0-9a-f]{6})$/i.exec(color.trim());
+  if (!match) {
+    return null;
+  }
+
+  const value = Number.parseInt(match[1], 16);
+  const channels = [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff].map(channel => {
+    const ratio = channel / 255;
+    return ratio <= 0.03928 ? ratio / 12.92 : ((ratio + 0.055) / 1.055) ** 2.4;
+  });
+
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
 }
 
 /**
  * Profile of a user mentioned by a message or shown in a chat header. The
- * "Send message" action reuses the same DM resolver as the private reply, so a
+ * "Enviar mensagem" action reuses the same DM resolver as the private reply, so a
  * click opens the existing conversation instead of creating a second one.
  */
 @Component({
@@ -38,18 +64,22 @@ export interface UserInfoDialogData {
             [name]="profile.name"
             [username]="profile.username"
           />
-          @if (presence(profile.id); as p) {
-            <span
-              class="absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2 ring-popover"
-              [class]="p.class"
-              role="img"
-              [attr.aria-label]="p.label"
-            ></span>
-          }
         </span>
 
-        <div class="min-w-0">
-          <p class="truncate text-base font-medium">{{ profile.name || profile.username }}</p>
+        <div class="min-w-0 pr-8">
+          <span class="flex items-center gap-1.5">
+            <p class="truncate text-base font-medium">{{ profile.name || profile.username }}</p>
+            <span
+              class="flex shrink-0 items-center gap-1 text-sm text-muted-foreground"
+              [attr.title]="presence(profile.id)?.label ?? 'Offline'"
+            >
+              <span
+                class="size-2 shrink-0 rounded-full"
+                [class]="presence(profile.id)?.class ?? 'bg-muted-foreground'"
+              ></span>
+              {{ presence(profile.id)?.label ?? 'Offline' }}
+            </span>
+          </span>
           <p class="truncate text-sm text-muted-foreground">&#64;{{ profile.username }}</p>
         </div>
       </div>
@@ -63,8 +93,9 @@ export interface UserInfoDialogData {
             <span class="flex flex-wrap gap-1">
               @for (group of profile.groups; track group.id) {
                 <span
-                  class="rounded-full px-2 py-0.5 text-xs text-white"
+                  class="rounded-full px-2 py-0.5 text-xs"
                   [style.background]="group.color"
+                  [style.color]="chipForeground(group.color)"
                 >
                   {{ group.name }}
                 </span>
@@ -77,8 +108,9 @@ export interface UserInfoDialogData {
         <dd>
           @if (profile.role) {
             <span
-              class="rounded-full px-2 py-0.5 text-xs text-white"
+              class="rounded-full px-2 py-0.5 text-xs"
               [style.background]="profile.role.color"
+              [style.color]="chipForeground(profile.role.color)"
             >
               {{ profile.role.name }}
             </span>
@@ -86,15 +118,9 @@ export interface UserInfoDialogData {
             <span class="text-muted-foreground">Sem cargo</span>
           }
         </dd>
-
-        <dt class="text-muted-foreground">Status</dt>
-        <dd class="flex items-center gap-2">
-          <span class="size-2 shrink-0 rounded-full" [class]="presence(profile.id)?.class ?? 'bg-muted-foreground'"></span>
-          {{ presence(profile.id)?.label ?? 'Offline' }}
-        </dd>
       </dl>
 
-      @if (profile.id !== currentUserId) {
+      @if (canSendMessage && profile.id !== currentUserId) {
         <button
           z-button
           type="button"
@@ -126,6 +152,8 @@ export class UserInfoDialogComponent {
 
   protected readonly currentUserId = this.authService.getUserId();
   protected readonly creating = signal(false);
+  /** Only a profile opened from a public room offers to start a conversation. */
+  protected readonly canSendMessage = this.data.canSendMessage ?? false;
 
   protected readonly user = computed(() => this.userService.getUserById(this.data.userId) ?? null);
 
@@ -137,6 +165,12 @@ export class UserInfoDialogComponent {
 
   protected presence(userId: string): { class: string; label: string } | null {
     return this.userService.presence(userId);
+  }
+
+  /** A group or role colour is chosen freely, so its chip picks its own label colour. */
+  protected chipForeground(color: string): string {
+    const luminance = relativeLuminance(color);
+    return luminance === null || luminance > 0.55 ? '#111827' : '#ffffff';
   }
 
   protected sendMessage(user: UserResponse): void {

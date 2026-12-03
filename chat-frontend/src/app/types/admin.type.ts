@@ -47,7 +47,6 @@ interface AdminRole {
   id: string;
   name: string;
   color: string;
-  permissions: string[];
   members: AdminMember[];
 }
 
@@ -131,9 +130,5 @@ interface AdminRoomPermissionsInput {
 }
 
 interface AdminGroupPermissionsInput {
-  permissions: string[];
-}
-
-interface AdminRolePermissionsInput {
   permissions: string[];
 }

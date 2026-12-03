@@ -62,6 +62,15 @@ export class NotificationService {
   /** Public room names, resolved lazily so a notification can title a room message. */
   private readonly roomNames = signal<Record<string, string>>({});
 
+  /**
+   * Room ids that are neither a DM in the client's list nor a known public room.
+   * A message for one of these has no room the user belongs to, so it is not
+   * announced: a DM is routed by the server to its two participants only, and a
+   * client that would announce anything else is exactly how a non-participant
+   * could be notified of a conversation they are not in.
+   */
+  private readonly foreignRooms = signal<ReadonlySet<string>>(new Set());
+
   /** How many entries of `socket.incoming()` have already been announced. */
   private processed = 0;
   private roomNamesLoaded = false;
@@ -91,6 +100,41 @@ export class NotificationService {
     effect(() => {
       if (this.socket.connected()) {
         this.ensureRoomNames();
+      }
+    });
+
+    // A frame is only announced when the client recognises its room as one of its
+    // own conversations. The server already routes a DM to its participants and a
+    // public room to clients that may view it, so this is the client-side half of
+    // that rule: anything arriving for a room the user is not in is dropped instead
+    // of announced.
+    effect(() => {
+      const incoming = this.socket.incoming();
+      const dms = this.conversations.dms();
+      const rooms = this.roomNames();
+
+      // Wait for both lists before judging a room foreign: judging earlier would
+      // mark a real DM or public room as foreign and permanently mute it.
+      if (!this.roomNamesLoaded) {
+        return;
+      }
+
+      const known = new Set<string>([...dms.map(dm => dm.id), ...Object.keys(rooms)]);
+
+      // Rebuilt rather than accumulated: a room that has since become known — a
+      // DM created after its first frame arrived — has to stop being foreign, or
+      // its later messages would never be announced.
+      const foreign = new Set([...this.foreignRooms()].filter(id => !known.has(id)));
+      for (const message of incoming) {
+        if (!known.has(message.room_id)) {
+          foreign.add(message.room_id);
+        }
+      }
+
+      const current = this.foreignRooms();
+      const unchanged = foreign.size === current.size && [...foreign].every(id => current.has(id));
+      if (!unchanged) {
+        this.foreignRooms.set(foreign);
       }
     });
 
@@ -145,6 +189,13 @@ export class NotificationService {
 
     // Own messages are never announced.
     if (!currentUserId || message.author === currentUserId) {
+      return;
+    }
+
+    // A DM is addressed to its two participants, so a frame that names none of
+    // the rooms this client knows about is not ours to announce — announcing it
+    // would tell a non-participant about a private conversation.
+    if (this.foreignRooms().has(message.room_id)) {
       return;
     }
 
