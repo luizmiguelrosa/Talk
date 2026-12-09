@@ -122,7 +122,7 @@ export class WebSocketService {
   }
 
   	/** False when the socket is not open, so the caller can show it to the user. */
-  	sendMessage(roomId: string, content: string, replyToId?: number | null): boolean {
+  	sendMessage(roomId: string, content: string, replyToId?: string | null): boolean {
   		const body = content.trim();
   		if (!body || body.length > MAX_CONTENT || this.socket?.readyState !== WebSocket.OPEN) {
   			return false;

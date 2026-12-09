@@ -26,13 +26,23 @@ type Querier interface {
 	DeleteGroupPermissions(ctx context.Context, groupID string) error
 	DeleteRoomGroupPermissionsForGroup(ctx context.Context, arg DeleteRoomGroupPermissionsForGroupParams) error
 	DeleteRoomPermissionsForUser(ctx context.Context, arg DeleteRoomPermissionsForUserParams) error
+	// A DM's identity is its two participants, not its name. The name is a
+	// historical artefact of the id scheme — it was `{smaller_id}-{larger_id}` when
+	// ids were timestamps — so looking a DM up by a freshly composed name stopped
+	// working the moment the ids became UUIDs. This resolves it the way the schema
+	// actually defines it.
+	FindDMByParticipants(ctx context.Context, arg FindDMByParticipantsParams) (FindDMByParticipantsRow, error)
 	GetAdminUser(ctx context.Context, id string) (GetAdminUserRow, error)
 	GetDMParticipants(ctx context.Context, roomID string) ([]string, error)
 	GetFile(ctx context.Context, id string) (File, error)
 	GetGroup(ctx context.Context, id string) (GetGroupRow, error)
 	GetGroupByName(ctx context.Context, name string) (GetGroupByNameRow, error)
+	// A reply's parent is joined in so the whole history renders without a query per
+	// message. The parent columns are coalesced to non-null zero values: the LEFT
+	// JOIN yields NULL for every message that is not a reply, and `reply_to_id` is
+	// what distinguishes the two cases.
 	GetHistory(ctx context.Context, roomID string) ([]GetHistoryRow, error)
-	GetMessageByID(ctx context.Context, id int64) (GetMessageByIDRow, error)
+	GetMessageByID(ctx context.Context, id string) (GetMessageByIDRow, error)
 	GetRole(ctx context.Context, id string) (GetRoleRow, error)
 	GetRoomMetadata(ctx context.Context, id string) (GetRoomMetadataRow, error)
 	GetUserByID(ctx context.Context, id string) (GetUserByIDRow, error)
@@ -47,11 +57,16 @@ type Querier interface {
 	ListGroupMembers(ctx context.Context, groupID string) ([]ListGroupMembersRow, error)
 	ListGroupPermissions(ctx context.Context, groupID string) ([]string, error)
 	ListGroups(ctx context.Context) ([]ListGroupsRow, error)
-	ListRoleMembers(ctx context.Context, roleID pgtype.Text) ([]ListRoleMembersRow, error)
+	ListRoleMembers(ctx context.Context, roleID *string) ([]ListRoleMembersRow, error)
 	ListRoles(ctx context.Context) ([]ListRolesRow, error)
 	ListRoomGroupPermissions(ctx context.Context, roomID string) ([]ListRoomGroupPermissionsRow, error)
 	ListRoomPermissions(ctx context.Context, roomID string) ([]ListRoomPermissionsRow, error)
 	ListRooms(ctx context.Context) ([]ListRoomsRow, error)
+	// The sidebar shows the newest message of each conversation, so it is resolved
+	// in the same query rather than by walking every room's history on the client.
+	// The index on (room_id, sended_at DESC, id DESC) serves this lookup directly.
+	// A conversation with something in it is also more useful at the top, and a tied
+	// timestamp falls back to the room's own creation time so the order is stable.
 	ListUserDMs(ctx context.Context, userID string) ([]ListUserDMsRow, error)
 	ListUserGroupsForUser(ctx context.Context, userID string) ([]ListUserGroupsForUserRow, error)
 	ListUserPermissions(ctx context.Context, userID string) ([]string, error)
@@ -64,7 +79,7 @@ type Querier interface {
 	RoomExistsByName(ctx context.Context, name string) (bool, error)
 	RoomHasExplicitPermissions(ctx context.Context, roomID string) (pgtype.Bool, error)
 	RoomNameExistsExcluding(ctx context.Context, arg RoomNameExistsExcludingParams) (bool, error)
-	SaveMessage(ctx context.Context, arg SaveMessageParams) (int64, error)
+	SaveMessage(ctx context.Context, arg SaveMessageParams) (string, error)
 	SetUserRole(ctx context.Context, arg SetUserRoleParams) error
 	SoftDeleteGroup(ctx context.Context, id string) error
 	SoftDeleteRole(ctx context.Context, id string) error

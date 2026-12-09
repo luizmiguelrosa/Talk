@@ -112,6 +112,19 @@ VALUES ($1, $2);
 -- name: RoomExistsByName :one
 SELECT EXISTS(SELECT 1 FROM rooms WHERE name = $1);
 
+-- A DM's identity is its two participants, not its name. The name is a
+-- historical artefact of the id scheme — it was `{smaller_id}-{larger_id}` when
+-- ids were timestamps — so looking a DM up by a freshly composed name stopped
+-- working the moment the ids became UUIDs. This resolves it the way the schema
+-- actually defines it.
+-- name: FindDMByParticipants :one
+SELECT r.id, r.name, r.is_dm
+FROM rooms r
+JOIN room_participants a ON a.room_id = r.id AND a.user_id = $1
+JOIN room_participants b ON b.room_id = r.id AND b.user_id = $2
+WHERE r.is_dm = true
+LIMIT 1;
+
 -- name: GetRoomMetadata :one
 SELECT id, name, is_dm
 FROM rooms
@@ -136,16 +149,38 @@ UPDATE rooms SET name = $2 WHERE id = $1 AND is_dm = false;
 SELECT EXISTS(SELECT 1 FROM rooms WHERE name = $1 AND id <> $2);
 
 -- name: ListUserDMs :many
+-- The sidebar shows the newest message of each conversation, so it is resolved
+-- in the same query rather than by walking every room's history on the client.
+-- The index on (room_id, sended_at DESC, id DESC) serves this lookup directly.
+-- A conversation with something in it is also more useful at the top, and a tied
+-- timestamp falls back to the room's own creation time so the order is stable.
 SELECT r.id, r.name, r.is_dm,
        u.id AS other_user_id,
        u.username AS other_username,
-       u.name AS other_name
+       u.name AS other_name,
+       -- The lateral below yields NULL for a conversation with no messages.
+       -- sqlc cannot infer nullability across a LATERAL join, so the columns are
+       -- coalesced here to keep the generated Go types non-pointer, and
+       -- `has_last_message` is what the client checks before rendering a preview.
+       (last.id IS NOT NULL)::boolean AS has_last_message,
+       COALESCE(last.id, '00000000-0000-0000-0000-000000000000'::uuid) AS last_message_id,
+       COALESCE(last.content, '') AS last_message_content,
+       COALESCE(last.is_file, false) AS last_message_is_file,
+       COALESCE(last.author, '00000000-0000-0000-0000-000000000000'::uuid) AS last_message_author,
+       COALESCE(last.sended_at, 'epoch'::timestamptz) AS last_message_sent_at
 FROM rooms r
 JOIN room_participants rp ON rp.room_id = r.id AND rp.user_id = $1
 JOIN room_participants op ON op.room_id = r.id AND op.user_id <> $1
 JOIN users u ON u.id = op.user_id AND u.is_deleted = false
+LEFT JOIN LATERAL (
+    SELECT m.id, m.content, m.is_file, m.author, m.sended_at
+    FROM messages m
+    WHERE m.room_id = r.id
+    ORDER BY m.sended_at DESC, m.id DESC
+    LIMIT 1
+) last ON true
 WHERE r.is_dm = true
-ORDER BY r.created_at;
+ORDER BY COALESCE(last.sended_at, r.created_at) DESC, r.created_at DESC;
 
 -- name: IsRoomParticipant :one
 SELECT EXISTS(
@@ -160,17 +195,21 @@ WHERE room_id = $1
 ORDER BY user_id;
 
 -- name: SaveMessage :one
-INSERT INTO messages (room_id, author, content, is_file, reply_to_id, sended_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO messages (id, room_id, author, content, is_file, reply_to_id, sended_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id;
 
 -- name: GetHistory :many
+-- A reply's parent is joined in so the whole history renders without a query per
+-- message. The parent columns are coalesced to non-null zero values: the LEFT
+-- JOIN yields NULL for every message that is not a reply, and `reply_to_id` is
+-- what distinguishes the two cases.
 SELECT m.room_id, m.author, m.content, m.is_file, m.sended_at,
        m.id, m.reply_to_id,
-       parent.room_id AS reply_room_id,
-       parent.author AS reply_author,
-       parent.content AS reply_content,
-       parent.is_file AS reply_is_file
+       COALESCE(parent.room_id, '00000000-0000-0000-0000-000000000000'::uuid) AS reply_room_id,
+       COALESCE(parent.author, '00000000-0000-0000-0000-000000000000'::uuid) AS reply_author,
+       COALESCE(parent.content, '') AS reply_content,
+       COALESCE(parent.is_file, false)::boolean AS reply_is_file
 FROM messages m
 LEFT JOIN messages parent ON parent.id = m.reply_to_id
 WHERE m.room_id = $1

@@ -1,11 +1,10 @@
 package user
 
 import (
+	"chat-backend/internal/uuid"
 	"context"
 	"errors"
-	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -44,7 +43,7 @@ func (s *userService) Register(ctx context.Context, input CreateUserInput) (User
 	}
 
 	u := &User{
-		ID:       strconv.FormatInt(time.Now().UnixNano(), 10),
+		ID:       uuid.New(),
 		Username: username,
 		Password: string(hash),
 		Name:     strings.TrimSpace(input.Name),

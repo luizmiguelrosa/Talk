@@ -40,8 +40,8 @@ interface StagedFile {
 export interface OutgoingMessage {
   content: string;
   files: File[];
-  /** The message this one quotes, if the user chose Reply. */
-  replyToId?: number | null;
+  /** The message this one quotes, if the user chose Reply. A UUID v7 from the server. */
+  replyToId?: string | null;
 }
 
 /** A row in the mention autocomplete. */

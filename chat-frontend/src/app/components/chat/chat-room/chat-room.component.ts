@@ -233,11 +233,37 @@ function isImageAttachment(attachment: FileAttachment): boolean {
       >
         <div
           *cdkVirtualFor="let row of messageRows(); trackBy: trackRow"
-          class="flex w-full px-4 py-1"
+          class="flex w-full gap-2 px-4 py-1"
           [class.justify-end]="isOwn(row.message)"
           [class.bg-accent/40]="highlightId() === row.message.id"
           (contextmenu)="openContextMenu($event, row.message)"
         >
+          <!-- A public room reads as a room full of people, so each run of
+               messages from one author opens with that person's avatar to the left
+               of the bubble. It is shown once per run — a continuation is indented
+               by the same gutter so the bubbles still line up — because repeating
+               the same face on every line makes a burst harder to read. DMs keep
+               the single-column layout: the header already names the person. -->
+          @if (!isOwn(row.message) && !isDmRoute()) {
+            <div class="w-8 shrink-0 pt-0.5">
+              @if (!row.continuation) {
+                <button
+                  type="button"
+                  class="block cursor-pointer rounded-full transition-opacity hover:opacity-80"
+                  [attr.title]="'Ver perfil de ' + authorName(row.message.author)"
+                  [attr.aria-label]="'Ver perfil de ' + authorName(row.message.author)"
+                  (click)="openUserInfo(row.message.author)"
+                >
+                  <app-user-avatar
+                    [userId]="row.message.author"
+                    [name]="authorName(row.message.author)"
+                    [username]="authorUsername(row.message.author)"
+                  />
+                </button>
+              }
+            </div>
+          }
+
           <div class="max-w-[75%]">
             <div
               class="rounded-lg px-3 py-2 text-sm"
@@ -248,7 +274,9 @@ function isImageAttachment(attachment: FileAttachment): boolean {
             >
               @if (row.message.reply_to; as quoted) {
                 <!-- The quoted message sits above the reply, WhatsApp-style. Clicking
-                     it returns to the original, including across rooms. -->
+                     it returns to the original, including across rooms. A quote is
+                     what makes a continuation readable, so it renders on every reply
+                     rather than only at the start of a run. -->
                 <button
                   type="button"
                   class="mb-1.5 block w-full max-w-full cursor-pointer rounded border-l-2 border-current/40 bg-black/10 px-2 py-1 text-left text-xs opacity-90 transition-opacity hover:opacity-100"
@@ -260,7 +288,11 @@ function isImageAttachment(attachment: FileAttachment): boolean {
                 </button>
               }
 
-              @if (!isOwn(row.message)) {
+              @if (showAuthorName(row)) {
+                <!-- Only a public room names the author inside the bubble, and only
+                     where a run begins, because the avatar column already carries
+                     the face. A DM shows the content alone: the header and the
+                     sidebar row already name the person. -->
                 <button
                   type="button"
                   class="mb-0.5 block cursor-pointer text-xs text-muted-foreground hover:underline"
@@ -371,7 +403,25 @@ function isImageAttachment(attachment: FileAttachment): boolean {
     }
 
     @if (typingLabel(); as label) {
-      <p class="px-4 pt-2 text-xs text-muted-foreground">{{ label }}</p>
+      <!-- A bubble rather than a line of text: the indicator sits where the next
+           message will land and uses the received bubble's surface, so it reads as
+           a message being written instead of a status bar. The dots carry the
+           motion; the name says who, and the full sentence is what a screen
+           reader announces. -->
+      <div class="flex px-4 pt-2">
+        <div
+          class="flex items-center gap-2 rounded-lg border border-border bg-bubble-received px-3 py-2"
+          role="status"
+          [attr.aria-label]="label"
+        >
+          <span class="text-xs font-medium text-muted-foreground">{{ typingNames() }}</span>
+          <span class="flex items-center gap-1" aria-hidden="true">
+            <span class="typing-dot size-1.5 rounded-full bg-muted-foreground"></span>
+            <span class="typing-dot size-1.5 rounded-full bg-muted-foreground"></span>
+            <span class="typing-dot size-1.5 rounded-full bg-muted-foreground"></span>
+          </span>
+        </div>
+      </div>
     }
 
     <chat-message-input
@@ -486,11 +536,11 @@ export class ChatRoomComponent {
   } | null>(null);
 
   /** The message briefly highlighted after a quote scrolls to it. */
-  protected readonly highlightId = signal<number | null>(null);
+  protected readonly highlightId = signal<string | null>(null);
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** A message to scroll to once history has loaded (a cross-room quote). */
-  private readonly pendingScrollId = signal<number | null>(null);
+  private readonly pendingScrollId = signal<string | null>(null);
 
   private typingRoomId: string | null = null;
   private typingSentAt = 0;
@@ -560,21 +610,46 @@ export class ChatRoomComponent {
   });
 
   /**
+   * The short label the bubble renders beside its dots. The animated dots already
+   * say "typing", so repeating the verb would read twice; the bubble only has to
+   * say who. The full sentence stays on `typingLabel` for assistive technology.
+   */
+  protected readonly typingNames = computed(() => {
+    const names = this.typingUsers();
+    if (names.length <= 2) {
+      return names.join(' e ');
+    }
+    return `${names[0]} e mais ${names.length - 1}`;
+  });
+
+  /**
    * A burst of messages sent close together reads as one moment, so the
-   * timestamp is carried by the last of a run rather than repeated on each.
+   * timestamp is carried by the last of a run rather than repeated on each. The
+   * same grouping drives the avatar: a public room shows it once per run, so five
+   * consecutive lines from one person carry one face instead of five.
    */
   protected readonly messageRows = computed(() => {
     const messages = this.messages();
 
     return messages.map((message, index) => {
       const next = messages[index + 1];
+      const previous = messages[index - 1];
       const gapToNext = next ? new Date(next.sentAt).getTime() - new Date(message.sentAt).getTime() : Infinity;
 
       const attachment = parseAttachment(message);
 
+      // A run continues when the previous message is from the same author and
+      // arrived within the grouping window. Own messages never show an avatar, so
+      // their continuations are irrelevant.
+      const continuation =
+        previous !== undefined &&
+        previous.author === message.author &&
+        Math.abs(new Date(message.sentAt).getTime() - new Date(previous.sentAt).getTime()) < GROUP_GAP_MS;
+
       return {
         message,
         showTime: gapToNext >= GROUP_GAP_MS,
+        continuation,
         attachment,
         // A file message's content is JSON, not text, so only a plain message is
         // segmented for links and mentions.
@@ -791,6 +866,25 @@ export class ChatRoomComponent {
     return this.userService.displayName(userId);
   }
 
+  /** The username behind an author, for the avatar's initials fallback. */
+  protected authorUsername(userId: string): string | null {
+    return this.userService.getUserById(userId)?.username ?? null;
+  }
+
+  /**
+   * Whether a message renders its author's name inside the bubble. Only a public
+   * room ever does, and only where a run begins, since the avatar column already
+   * carries the face. A DM shows the content alone: the header and the sidebar row
+   * already name the person, so repeating it on every message is noise.
+   */
+  protected showAuthorName(row: { message: MessageBroadcast; continuation: boolean }): boolean {
+    if (this.isOwn(row.message) || this.isDmRoute()) {
+      return false;
+    }
+
+    return !row.continuation;
+  }
+
   protected isOwn(message: MessageBroadcast): boolean {
     return message.author === this.currentUserId;
   }
@@ -903,19 +997,21 @@ export class ChatRoomComponent {
     // A request from the previous room must not leak into this one.
     this.pendingScrollId.set(null);
 
-    const scrollTo = Number(params.get('message'));
-    if (Number.isInteger(scrollTo) && scrollTo > 0) {
+    // Both parameters carry a server message id, which is a UUID: a value that
+    // is not one names no message, so it is ignored rather than navigated to.
+    const scrollTo = params.get('message');
+    if (scrollTo) {
       this.pendingScrollId.set(scrollTo);
     }
 
-    const replyTo = Number(params.get('replyTo'));
-    if (Number.isInteger(replyTo) && replyTo > 0) {
+    const replyTo = params.get('replyTo');
+    if (replyTo) {
       this.loadReplyTarget(replyTo);
     }
   }
 
   /** Resolves a quoted message that belongs to another room. */
-  private loadReplyTarget(messageId: number): void {
+  private loadReplyTarget(messageId: string): void {
     if (this.replyTarget()?.id === messageId) {
       return;
     }
@@ -944,7 +1040,7 @@ export class ChatRoomComponent {
   }
 
   /** Moves the viewport to a message already in history and flashes it. */
-  private scrollToMessage(messageId: number): void {
+  private scrollToMessage(messageId: string): void {
     const index = this.messages().findIndex(message => message.id === messageId);
     if (index < 0) {
       // Not loaded (a history that arrives later, or a cross-room jump).
@@ -994,7 +1090,7 @@ export class ChatRoomComponent {
     });
   }
 
-  private flashHighlight(messageId: number): void {
+  private flashHighlight(messageId: string): void {
     this.highlightId.set(messageId);
 
     if (this.highlightTimer !== null) {
@@ -1227,11 +1323,16 @@ export class ChatRoomComponent {
     // point of sending is to see what you sent.
     this.intent.set('always');
 
+    // The sidebar preview is patched locally because the server excludes the
+    // sender from the broadcast, so this message never comes back as a frame.
+    this.conversations.noteSent(roomId, payload.content);
+
     const replyTo = this.replyTarget();
     const message: MessageBroadcast = {
-      // The server assigns the real id; the optimistic copy only needs an id
-      // that cannot collide with a stored row.
-      id: 0,
+      // The server assigns the real id; the optimistic copy only needs an id that
+      // cannot collide with a stored row. An empty string is that: every stored
+      // id is a UUID, and the copy is replaced when history is reloaded.
+      id: '',
       room_id: roomId,
       author: this.currentUserId ?? '',
       content: payload.content,
@@ -1269,6 +1370,14 @@ export class ChatRoomComponent {
             this.intent.set('always');
             this.replyTarget.set(null);
             this.messages.update(current => [...current, ...sent]);
+
+            // The batch response puts the messages on screen, but the socket
+            // never echoes them back, so the sidebar preview is patched here —
+            // from the last stored message, which is the one the list shows.
+            const last = sent[sent.length - 1];
+            if (last) {
+              this.conversations.noteSent(roomId, last.content, true);
+            }
           },
           error: () => this.pendingSend.set(payload),
         });

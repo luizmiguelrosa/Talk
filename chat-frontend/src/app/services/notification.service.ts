@@ -199,12 +199,12 @@ export class NotificationService {
       return;
     }
 
-    // A notification fires for every room, including the one on screen: the
-    // window may be minimized or behind another app, so the room being "active"
-    // says nothing about whether the user is actually looking at it. Unread is
-    // the signal that stays room-scoped, since the room on screen is read as it
-    // arrives and needs no badge.
-    if (message.room_id !== this.activeRoomId) {
+    const isActiveRoom = message.room_id === this.activeRoomId;
+
+    // A message for the room on screen is read as it arrives, so it carries no
+    // unread badge. It is still announced when the window is out of focus: the
+    // room being "active" says nothing about whether anyone is looking at it.
+    if (!isActiveRoom) {
       this.unread.update(counts => ({
         ...counts,
         [message.room_id]: (counts[message.room_id] ?? 0) + 1,
@@ -220,20 +220,50 @@ export class NotificationService {
     }
 
     const { title, body, isDm } = this.describe(message, this.mentions.mentionsMe(message));
-    void this.announce(title, body, message.room_id, isDm);
+    void this.announce(title, body, message.room_id, isDm, isActiveRoom);
   }
 
   /**
-   * Reaches the user through the OS. The taskbar flash is only meaningful while
-   * the window is out of sight, so `requestAttention` skips a focused, visible
-   * window on its own; the notification itself is posted either way, since it is
-   * now the only announcement a message gets.
+   * Reaches the user through the OS, but only when the window is not the thing
+   * they are looking at.
+   *
+   * The rule has two halves, because either one alone is wrong. A window that is
+   * focused and showing a different conversation must still announce — the user
+   * is in the app, but not in this room. A window that is focused and showing
+   * *this* room must not announce: the message is already on screen, and on
+   * Linux a notification posted over a focused window is pure noise. Everything
+   * outside the app's focus is announced unconditionally.
    */
-  private async announce(title: string, body: string, roomId: string, isDm: boolean): Promise<void> {
+  private async announce(
+    title: string,
+    body: string,
+    roomId: string,
+    isDm: boolean,
+    isActiveRoom: boolean,
+  ): Promise<void> {
+    const focused = await this.windowService.isFocused();
+
+    if (focused && isActiveRoom) {
+      return;
+    }
+
+    // The taskbar flash is only meaningful while the window is out of sight, so
+    // `requestAttention` skips a focused window on its own.
     await this.windowService.requestAttention();
     await this.sendNative(title, body, roomId, isDm);
   }
 
+  /**
+   * Posts the OS notification.
+   *
+   * The permission check is deliberately not a gate. On Windows the plugin's
+   * `isPermissionGranted()` resolves to false — the webview reports "default"
+   * for a channel that does not exist on that platform, so the plugin never has
+   * a chance to answer — which silently dropped every notification in a release
+   * build while working in development. The call is therefore attempted
+   * unconditionally and a rejection is logged, since that is the only reliable
+   * signal that the OS refused it.
+   */
   private async sendNative(
     title: string,
     body: string,
@@ -247,17 +277,16 @@ export class NotificationService {
     }
 
     try {
-      let granted = await isPermissionGranted();
-      if (!granted) {
-        granted = (await requestPermission()) === 'granted';
+      // Requesting is still attempted on first use, because macOS and Linux do
+      // gate notifications behind a user-visible permission prompt.
+      if (!(await isPermissionGranted())) {
+        await requestPermission();
       }
 
-      if (granted) {
-        // The room travels in `extra` so a click can reopen it: the notification
-        // is the only place the announcement lives, and acting on it has to land
-        // on the conversation it came from.
-        sendNotification({ title, body, extra: { roomId, isDm } });
-      }
+      // The room travels in `extra` so a click can reopen it: the notification
+      // is the only place the announcement lives, and acting on it has to land
+      // on the conversation it came from.
+      sendNotification({ title, body, extra: { roomId, isDm } });
     } catch (err) {
       console.error('NotificationService: native notification failed', err);
     }

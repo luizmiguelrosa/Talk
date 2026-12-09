@@ -93,6 +93,28 @@ export class WindowService {
   }
 
   /**
+   * Whether the app window is in front. Used by the notification rule: a message
+   * for the conversation already on screen is not announced while the window is
+   * focused, because the user is reading it as it arrives.
+   *
+   * Outside the Tauri shell there is no window API, so `document.hasFocus()` is
+   * the equivalent signal — it reports the same thing for a browser tab.
+   */
+  async isFocused(): Promise<boolean> {
+    if (!this.appWindow) {
+      return typeof document !== 'undefined' && document.hasFocus();
+    }
+
+    try {
+      return await this.appWindow.isFocused();
+    } catch {
+      // A denied capability or a destroyed window must not read as "focused", or
+      // notifications would be suppressed for the wrong reason.
+      return false;
+    }
+  }
+
+  /**
    * Brings the window back in front, restoring it first when it is minimized.
    * Used when the user acts on a native notification, which is the only way to
    * reach the app while it is out of sight.

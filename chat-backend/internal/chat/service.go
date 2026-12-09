@@ -4,10 +4,10 @@ import (
 	"chat-backend/internal/files"
 	"chat-backend/internal/models"
 	"chat-backend/internal/permissions"
+	"chat-backend/internal/uuid"
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -19,7 +19,7 @@ type Service interface {
 	GetRoomHistory(ctx context.Context, userID string, roomID string) ([]*models.MessageBroadcast, error)
 	// GetMessage resolves one message by id. A cross-room reply needs it: the
 	// composer in the DM can only carry the id of the message it quotes.
-	GetMessage(ctx context.Context, userID string, messageID int64) (*models.MessageBroadcast, error)
+	GetMessage(ctx context.Context, userID string, messageID string) (*models.MessageBroadcast, error)
 	// CanViewRoom reports whether a user may read a public room. Broadcast needs
 	// it: a public room is delivered to every connected client, which would
 	// otherwise hand a restricted room's messages to users without `room.view`.
@@ -120,7 +120,7 @@ func (s *chatService) SendBatch(ctx context.Context, userID string, input models
 // file message stores a JSON FileContent — the file id and the caption — rather
 // than the file's name, path and hash, which are resolved from the files table
 // when the message is delivered.
-func (s *chatService) buildStored(ctx context.Context, userID, roomID, content string, isFile bool, fileID string, replyToID *int64) (*models.StoredMessage, error) {
+func (s *chatService) buildStored(ctx context.Context, userID, roomID, content string, isFile bool, fileID string, replyToID *string) (*models.StoredMessage, error) {
 	// The client identifies a message by its room, author, timestamp, and content
 	// to avoid appending a buffered broadcast twice after a history reload. It
 	// compares the timestamp as an instant, so the broadcast and the stored column
@@ -135,6 +135,12 @@ func (s *chatService) buildStored(ctx context.Context, userID, roomID, content s
 		// The parent may live in another room (a private reply quotes a public
 		// message), so only the row is checked for existence here; the reply
 		// snapshot stored on the message is resolved at delivery time.
+		//
+		// A malformed id reaches the database as an invalid uuid input, which
+		// would surface as a 500 rather than a rejection, so it is rejected here.
+		if !uuid.Valid(*replyToID) {
+			return nil, errors.New("invalid: reply_to_id is not a valid identifier")
+		}
 		if _, err := s.repo.GetMessageByID(ctx, *replyToID); err != nil {
 			return nil, errors.New("not_found: replied message does not exist")
 		}
@@ -142,6 +148,7 @@ func (s *chatService) buildStored(ctx context.Context, userID, roomID, content s
 
 	if !isFile {
 		return &models.StoredMessage{
+			ID:        uuid.New(),
 			RoomID:    roomID,
 			Author:    userID,
 			Content:   caption,
@@ -162,6 +169,7 @@ func (s *chatService) buildStored(ctx context.Context, userID, roomID, content s
 	}
 
 	return &models.StoredMessage{
+		ID:        uuid.New(),
 		RoomID:    roomID,
 		Author:    userID,
 		Content:   string(encoded),
@@ -232,7 +240,11 @@ func (s *chatService) resolveReplyReference(ctx context.Context, reference *mode
 // GetMessage resolves one message for the composer of a cross-room reply. Access
 // is checked against the message's own room, since that is where the client will
 // jump when the quote is clicked.
-func (s *chatService) GetMessage(ctx context.Context, userID string, messageID int64) (*models.MessageBroadcast, error) {
+func (s *chatService) GetMessage(ctx context.Context, userID string, messageID string) (*models.MessageBroadcast, error) {
+	if !uuid.Valid(messageID) {
+		return nil, errors.New("not_found: message does not exist")
+	}
+
 	stored, err := s.repo.GetMessageByID(ctx, messageID)
 	if err != nil {
 		return nil, errors.New("not_found: message does not exist")
@@ -315,7 +327,7 @@ func (s *chatService) CreateChannel(ctx context.Context, input models.CreateRoom
 		return models.RoomResponse{}, errors.New("conflict: room name already exists")
 	}
 
-	roomID := strconv.FormatInt(time.Now().UnixNano(), 10)
+	roomID := uuid.New()
 	if err := s.repo.CreateChannel(ctx, roomID, roomName, input.IsDM); err != nil {
 		return models.RoomResponse{}, err
 	}
@@ -364,6 +376,25 @@ func (s *chatService) GetAvailableChannels(ctx context.Context, userID string) (
 }
 
 func (s *chatService) CreateDM(ctx context.Context, userID string, input models.CreateDMInput) (models.RoomResponse, error) {
+	// An existing conversation is found through its participants rather than its
+	// name. The name is composed from the two ids, which were timestamps before
+	// the UUID migration: a DM created then carries a name no freshly composed one
+	// can match, so a name lookup would miss it and the insert would collide with
+	// the unique room name instead.
+	existingID, exists, err := s.repo.FindDMByParticipants(ctx, userID, input.ReceiverID)
+	if err != nil {
+		return models.RoomResponse{}, err
+	}
+	if exists {
+		return models.RoomResponse{
+			ID:      existingID,
+			IsDM:    true,
+			CanSend: true,
+		}, nil
+	}
+
+	// The name is kept as the canonical ordering of the two ids so the row still
+	// records who the conversation is between; it is not used for lookup.
 	var roomName string
 	if userID < input.ReceiverID {
 		roomName = userID + "-" + input.ReceiverID
@@ -371,15 +402,7 @@ func (s *chatService) CreateDM(ctx context.Context, userID string, input models.
 		roomName = input.ReceiverID + "-" + userID
 	}
 
-	exists, err := s.repo.RoomExistsByName(ctx, roomName)
-	if err != nil {
-		return models.RoomResponse{}, err
-	}
-	if exists {
-		return models.RoomResponse{}, errors.New("conflict: direct message room already exists")
-	}
-
-	roomID := strconv.FormatInt(time.Now().UnixNano(), 10)
+	roomID := uuid.New()
 	if err := s.repo.CreateChannel(ctx, roomID, roomName, true, userID, input.ReceiverID); err != nil {
 		return models.RoomResponse{}, err
 	}

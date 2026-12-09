@@ -29,15 +29,17 @@
   /* Away shares the presence-dot treatment with online and dnd, so it needs a
      hue of its own; the neutral scale has none to borrow. */
   --away: oklch(0.78 0.16 75);
-  --canvas: oklch(0.96 0.006 248);
-  /* Received message bubbles sit on the muted content card, so they cannot
-     borrow `muted` — that is the surface behind them and they would vanish into
-     it. This is one step away from the card in each theme. */
-  --bubble-received: oklch(0.92 0.012 248);
+  --canvas: oklch(0.955 0.008 248);
+  /* Light mode's surfaces used to sit almost on top of each other — the canvas
+     and the content card differed by 0.005 of lightness, against 0.05 in dark
+     mode — so a panel, a card and an inset chip all read as the same flat white.
+     Each layer is now stepped by roughly what dark mode uses, which is what makes
+     the light theme read with the same depth instead of looking washed out. */
+  --bubble-received: oklch(0.895 0.016 248);
   /* Own bubbles share the received bubble's surface so a conversation reads as
      one thread, and differ only by a stronger trace of the icon hue — enough to
      tell the two speakers apart without a second, heavier colour. */
-  --bubble-own: oklch(0.9 0.03 248);
+  --bubble-own: oklch(0.845 0.038 248);
   /* A mention chip is drawn inside a bubble, and the two bubble colours are the
      icon blue (own) and a near-white tint (received) in light mode. A filled chip
      is the only treatment that reads on both, so the mention carries its own pair
@@ -48,16 +50,26 @@
   --popover-foreground: oklch(0.17 0.015 250);
   --primary: oklch(0.5128 0.1394 248.4);
   --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.965 0.007 248);
+  --secondary: oklch(0.93 0.012 248);
   --secondary-foreground: oklch(0.205 0.018 250);
-  --muted: oklch(0.965 0.007 248);
-  --muted-foreground: oklch(0.55 0.02 248);
-  --accent: oklch(0.965 0.007 248);
+  --muted: oklch(0.93 0.012 248);
+  /* Measured against the surfaces it actually sits on: at 0.55 the small print
+     was around 4.2:1, under the 4.5:1 body text needs, and it stayed visibly
+     weaker than dark mode's secondary text (6.9:1). 0.45 puts it at 6.05:1 on the
+     card and 7.42:1 on the background, so the light theme's secondary text now
+     reads as clearly as the dark theme's. */
+  --muted-foreground: oklch(0.45 0.02 248);
+  --accent: oklch(0.912 0.014 248);
   --accent-foreground: oklch(0.205 0.018 250);
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.925 0.01 248);
-  --input: oklch(0.925 0.01 248);
+  /* Dark mode paints its border as white at 10%, which renders around 1.33:1
+     against the card. A light border has to go the other way to be visible at
+     all: 0.83 clears that target (1.37:1 on the card, 1.48:1 on the canvas), so a
+     card edge, an input outline and a table divider read as strongly here as
+     they do in dark mode. */
+  --border: oklch(0.83 0.018 248);
+  --input: oklch(0.83 0.018 248);
   --ring: oklch(0.5933 0.145 243.53);
   --chart-1: oklch(0.6594 0.1475 241.1);
   --chart-2: oklch(0.5933 0.145 243.53);
@@ -70,9 +82,9 @@
   --sidebar-foreground: oklch(0.17 0.015 250);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: oklch(0.99 0 0);
-  --sidebar-accent: oklch(0.965 0.007 248);
+  --sidebar-accent: oklch(0.912 0.014 248);
   --sidebar-accent-foreground: oklch(0.205 0.018 250);
-  --sidebar-border: oklch(0.925 0.01 248);
+  --sidebar-border: oklch(0.83 0.018 248);
   --sidebar-ring: var(--ring);
 }
 
@@ -217,6 +229,43 @@
   }
 }
 
+
+/* Typing indicator. The three dots rise one after another rather than together,
+   which is what reads as "someone is writing" instead of "something is loading".
+   Declared here instead of the component so the delays stay a single edit and the
+   dots keep working if the indicator is reused elsewhere. */
+@keyframes typing-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-0.25rem);
+    opacity: 1;
+  }
+}
+
+@layer utilities {
+  .typing-dot {
+    animation: typing-dot 1.2s ease-in-out infinite;
+  }
+  .typing-dot:nth-child(2) {
+    animation-delay: 0.18s;
+  }
+  .typing-dot:nth-child(3) {
+    animation-delay: 0.36s;
+  }
+  /* The preference is about motion, not decoration: a dot that only changes
+     opacity still says "typing" without the bounce. */
+  @media (prefers-reduced-motion: reduce) {
+    .typing-dot {
+      animation: none;
+      opacity: 0.7;
+    }
+  }
+}
 
 ::-webkit-scrollbar {
   width: 6px;

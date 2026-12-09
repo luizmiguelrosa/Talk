@@ -1,6 +1,6 @@
 interface MessageBroadcast {
-  /** The stored row id. A reply references it and the view scrolls to it. */
-  id: number;
+  /** The stored row id, a UUID v7. A reply references it and the view scrolls to it. */
+  id: string;
   room_id: string;
   author: string; // User ID of sender
   content: string;
@@ -16,7 +16,7 @@ interface MessageBroadcast {
  * room it lives in so a click can navigate back to it.
  */
 interface ReplyReference {
-  id: number;
+  id: string;
   room_id: string;
   author: string;
   content: string;
@@ -55,13 +55,13 @@ interface BatchMessageInput {
   content: string;
   is_file?: boolean;
   file_id?: string;
-  reply_to_id?: number | null;
+  reply_to_id?: string | null;
 }
 
 interface IncomingMessage {
   room_id: string; // min 3 chars
   content: string; // max 500 chars
-  reply_to_id?: number | null;
+  reply_to_id?: string | null;
 }
 
 /**

@@ -1,9 +1,12 @@
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 
+import { isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+
 import { WebSocketService } from './websocket.service';
 
 /** How long without mouse or keyboard input before the user reads as away. */
-const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 /** Activity is sampled at this interval, not on every pointer move. */
 const ACTIVITY_THROTTLE_MS = 1000;
 /** How often the idle clock is checked while the window stays open. */
@@ -15,10 +18,11 @@ const IDLE_CHECK_MS = 15 * 1000;
  * chat socket, so other clients can colour the user's presence dot.
  *
  * Two layers are kept apart: `current` is the choice the user made, while
- * `status` is what peers should see. Losing focus, locking the screen, or
- * staying idle flips the visible status to "away" without overwriting the
- * choice, so coming back restores "online" automatically. Do Not Disturb is a
- * sticky override: it is never replaced by the idle detector.
+ * `status` is what peers should see. The screen being locked, the window losing
+ * focus, or the machine going untouched flips the visible status to "away"
+ * without overwriting the choice, so coming back restores "online"
+ * automatically. Do Not Disturb is a sticky override: it is never replaced by
+ * the idle detector, in either direction.
  */
 @Injectable({ providedIn: 'root' })
 export class StatusService {
@@ -32,6 +36,8 @@ export class StatusService {
   /** The status as peers see it: the choice, with idle folded in. */
   readonly status = computed<UserStatus>(() => {
     const base = this.current();
+    // Do Not Disturb outranks presence: it is an explicit instruction, and an
+    // idle transition must not quietly replace it.
     if (base === 'dnd') {
       return 'dnd';
     }
@@ -66,12 +72,23 @@ export class StatusService {
   }
 
   /**
-   * Starts the away detector. The rules are deliberately narrow: a window that
-   * was merely minimized or pushed behind another app is still an active session,
-   * so focus changes never mark the user away. Only two things do — the document
-   * reporting itself hidden (a locked screen or a hidden window), and five
-   * minutes passing without mouse or keyboard input. Activity brings them back
-   * immediately.
+   * Starts the availability detector.
+   *
+   * Away is reached three ways, and "online" is restored by any of them ending:
+   *
+   * - the document reports itself hidden, which is what a locked screen or a
+   *   hidden window does on this platform;
+   * - the window loses focus, because the user has moved to another application
+   *   and is no longer looking at this one;
+   * - two minutes pass without mouse or keyboard input, which covers a machine
+   *   left alone while the window is still in front.
+   *
+   * Minimizing is deliberately excluded from the focus rule. Every other window
+   * already makes this one blur, and treating that as away reported the user as
+   * absent while they were still working in another app — but a minimized window
+   * is a different statement: the user put this app away. So blur marks away
+   * only while the window is still visible, which is checked through the Tauri
+   * window API where it exists and skipped in a plain browser tab.
    */
   startIdleDetection(): void {
     if (this.detectionStarted || typeof window === 'undefined') {
@@ -93,35 +110,70 @@ export class StatusService {
     window.addEventListener('touchstart', markActive, { passive: true });
 
     // A locked screen and a hidden window both report the document as hidden on
-    // this platform, which is the closest portable signal to a lock event. A
-    // minimized window does not: the webview keeps the document visible so it can
-    // go on receiving socket messages, which is exactly why minimizing must not
-    // reach this branch.
+    // this platform, which is the closest portable signal to a lock event.
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
-        this.idle.set(true);
+        this.markAway();
       } else {
         this.markActive();
       }
     });
 
-    // There is deliberately no `blur` listener. Focus moves to another window
-    // whenever the app is minimized or simply not in front, and treating that as
-    // "away" reported the user as absent while they were still working. Only
-    // activity resets the clock; the interval below covers a window that stays
-    // open but untouched.
+    this.watchWindowFocus();
 
     this.idleTimer = setInterval(() => {
       if (Date.now() - this.lastActivity >= IDLE_TIMEOUT_MS) {
-        this.idle.set(true);
+        this.markAway();
       }
     }, IDLE_CHECK_MS);
+  }
+
+  /**
+   * Window focus is the "is the user on the machine" signal. Coming back is
+   * always activity. Leaving is only away while the window is not minimized:
+   * a minimized window means the app was put away, which the visibility path
+   * already covers, and treating ordinary blur as away made the dot flicker
+   * every time the user glanced at another window.
+   */
+  private watchWindowFocus(): void {
+    window.addEventListener('focus', () => this.markActive());
+
+    window.addEventListener('blur', () => {
+      if (!isTauri()) {
+        // A browser tab reports blur whenever the developer switches windows,
+        // and has no way to tell that from minimizing, so the idle clock is the
+        // only signal there.
+        return;
+      }
+
+      void this.isWindowMinimized().then(minimized => {
+        if (!minimized) {
+          this.markAway();
+        }
+      });
+    });
+  }
+
+  private async isWindowMinimized(): Promise<boolean> {
+    try {
+      return await getCurrentWindow().isMinimized();
+    } catch {
+      // The API is absent outside the shell or was denied; treating the window
+      // as visible keeps the focus rule working.
+      return false;
+    }
   }
 
   private markActive(): void {
     this.lastActivity = Date.now();
     if (this.idle()) {
       this.idle.set(false);
+    }
+  }
+
+  private markAway(): void {
+    if (!this.idle()) {
+      this.idle.set(true);
     }
   }
 

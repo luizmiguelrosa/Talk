@@ -130,12 +130,23 @@ export interface UserAdminDialogData {
         </div>
 
         <div z-field [attr.data-invalid]="show('role') && !roleId() ? true : null">
-          <label z-field-label>Cargo</label>
+          <label z-field-label for="admin-user-role">Cargo</label>
           @if (roles().length === 0) {
             <p z-field-description>Nenhum cargo cadastrado.</p>
           } @else {
-            <z-select [zValue]="roleId()" (zValueChange)="onRoleChange($event)">
-              <z-select-item [zValue]="placeholder">Selecione um cargo</z-select-item>
+            <!-- The prompt is the select's placeholder, not an option. As an option
+                 it was selectable, and choosing it stored the sentinel as the
+                 user's role id; worse, an existing user's role never showed,
+                 because the select value held a real id while the sentinel
+                 still matched nothing, so the trigger rendered the placeholder
+                 over it. -->
+            <z-select
+              id="admin-user-role"
+              zPlaceholder="Selecione um cargo"
+              [zValue]="roleId()"
+              [attr.aria-invalid]="show('role') && !roleId() || null"
+              (zValueChange)="onRoleChange($event)"
+            >
               @for (role of roles(); track role.id) {
                 <z-select-item [zValue]="role.id">
                   <span class="flex items-center gap-2">
@@ -213,7 +224,6 @@ export class UserAdminDialogComponent {
   protected readonly name = signal(this.data.user?.name ?? '');
   protected readonly email = signal(this.data.user?.email ?? '');
   protected readonly roleId = signal(this.data.user?.role?.id ?? '');
-  protected readonly placeholder = '__placeholder__';
 
   protected readonly roles = signal<AdminRoleRef[]>([]);
   protected readonly groups = signal<AdminGroupRef[]>([]);

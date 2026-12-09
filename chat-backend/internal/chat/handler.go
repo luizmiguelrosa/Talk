@@ -12,7 +12,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -140,12 +139,10 @@ func (m *Manager) GetMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	messageID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"message": "invalid: message id"})
-		return
-	}
+	// The id is a UUID, so it is taken as text: parsing it as a number would
+	// reject every valid request, and the service is what decides whether it
+	// names an existing row.
+	messageID := chi.URLParam(r, "id")
 
 	message, err := m.service.GetMessage(r.Context(), userID, messageID)
 	if err != nil {

@@ -18,7 +18,10 @@
         justify-content: center;
         gap: 12px;
         background: #ffffff;
-        color: #69737d;
+        /* Must track `--muted-foreground` in styles.css: this paints before the
+           stylesheet is parsed, so it cannot use the token. `oklch(0.45 0.02 248)`
+           in light mode, `oklch(0.71 0.015 255)` below. */
+        color: #4d5660;
         font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
         font-size: 14px;
       }

@@ -3398,7 +3398,7 @@ dependencies = [
 
 [[package]]
 name = "talk"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3408,6 +3408,7 @@ dependencies = [
  "tauri-plugin-fs",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "windows 0.62.2",
 ]
 
 [[package]]

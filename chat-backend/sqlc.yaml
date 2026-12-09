@@ -14,3 +14,16 @@ sql:
         overrides:
           - db_type: "timestamptz"
             go_type: "time.Time"
+          # Every key column is a native `uuid`. pgx scans one into a plain Go
+          # string (and encodes one from a string), so the generated structs can
+          # carry `string` instead of leaking `pgtype.UUID` into the repositories
+          # and services.
+          - db_type: "uuid"
+            go_type: "string"
+          - db_type: "pg_catalog.uuid"
+            go_type: "string"
+          - db_type: "uuid"
+            nullable: true
+            go_type:
+              type: "string"
+              pointer: true

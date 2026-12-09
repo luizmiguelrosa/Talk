@@ -4,14 +4,13 @@ import (
 	"chat-backend/internal/models"
 	"chat-backend/internal/permissions"
 	"chat-backend/internal/storage"
+	"chat-backend/internal/uuid"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 )
 
 // MaxUploadBytes caps a single upload. It bounds both the multipart parse and
@@ -56,7 +55,7 @@ func (s *fileService) SaveRoomFile(ctx context.Context, userID, roomID, fileName
 
 	format := extensionFor(fileName, data)
 
-	fileID := strconv.FormatInt(time.Now().UnixNano(), 10)
+	fileID := uuid.New()
 	relPath, hash, err := s.store.SaveRoomFile(roomID, fileID, format, data)
 	if err != nil {
 		return models.FileResponse{}, err

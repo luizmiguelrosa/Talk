@@ -35,7 +35,7 @@ export class RoomService {
   	}
 
   	/** One message by id, used to quote a message that lives in another room. */
-  	getMessage(messageId: number): Observable<MessageBroadcast> {
+  	getMessage(messageId: string): Observable<MessageBroadcast> {
   		return this.api.get<MessageBroadcast>(`/messages/${messageId}`);
   	}
 

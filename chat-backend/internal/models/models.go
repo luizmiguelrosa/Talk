@@ -19,9 +19,9 @@ type MessageBroadcast struct {
 	Author  string `json:"author"`
 	Content string `json:"content"`
 	IsFile  bool   `json:"is_file"`
-	// ID is the stored row. The client needs it to scroll to a message and to
-	// reference it as the parent of a reply.
-	ID int64 `json:"id"`
+	// ID is the stored row, a UUID v7. It sorts in insertion order, so a client
+	// can use it both to reference a parent and to break a timestamp tie.
+	ID string `json:"id"`
 	// ReplyTo is the quoted message when this one is a reply. It is a snapshot,
 	// resolved at delivery time, so a client that has not loaded the parent can
 	// still render the quote.
@@ -32,7 +32,7 @@ type MessageBroadcast struct {
 // ReplyReference is the quoted message a reply carries: enough to render the
 // preview, and the room id needed to navigate back to the original.
 type ReplyReference struct {
-	ID      int64  `json:"id"`
+	ID      string `json:"id"`
 	RoomID  string `json:"room_id"`
 	Author  string `json:"author"`
 	Content string `json:"content"`
@@ -43,12 +43,12 @@ type ReplyReference struct {
 // column value, which is JSON for a file message; the service turns it into the
 // client-facing shape.
 type StoredMessage struct {
-	ID        int64
+	ID        string
 	RoomID    string
 	Author    string
 	Content   string
 	IsFile    bool
-	ReplyToID *int64
+	ReplyToID *string
 	ReplyTo   *ReplyReference
 	SentAt    time.Time
 }
@@ -88,20 +88,23 @@ type FileResponse struct {
 // file already uploaded through the room's file endpoint, so it carries a
 // file_id and may omit the caption.
 type IncomingMessage struct {
-	RoomID    string `json:"room_id" validate:"required,min=3"`
-	Content   string `json:"content" validate:"required_without=IsFile,max=500"`
-	IsFile    bool   `json:"is_file"`
-	FileID    string `json:"file_id" validate:"required_if=IsFile true"`
-	ReplyToID *int64 `json:"reply_to_id"`
+	RoomID  string `json:"room_id" validate:"required,min=3"`
+	Content string `json:"content" validate:"required_without=IsFile,max=500"`
+	IsFile  bool   `json:"is_file"`
+	FileID  string `json:"file_id" validate:"required_if=IsFile true"`
+	// The quoted message, a UUID v7. A malformed or unknown value is rejected by
+	// the service rather than here, because only the database knows whether the
+	// parent exists.
+	ReplyToID *string `json:"reply_to_id"`
 }
 
 // BatchMessageInput is one message of a batch send. A file message references a
 // file already uploaded through the room's file endpoint.
 type BatchMessageInput struct {
-	Content   string `json:"content" validate:"required_without=IsFile,max=500"`
-	IsFile    bool   `json:"is_file"`
-	FileID    string `json:"file_id" validate:"required_if=IsFile true"`
-	ReplyToID *int64 `json:"reply_to_id"`
+	Content   string  `json:"content" validate:"required_without=IsFile,max=500"`
+	IsFile    bool    `json:"is_file"`
+	FileID    string  `json:"file_id" validate:"required_if=IsFile true"`
+	ReplyToID *string `json:"reply_to_id"`
 }
 
 // BatchSendInput is the body of POST /messages/batch: several messages for one
@@ -172,9 +175,21 @@ type RoomResponse struct {
 // DMRoomResponse is a RoomResponse plus the participant on the other side.
 // The canonical DM room name is just the two user IDs, so without this the
 // client cannot tell which conversation belongs to which person.
+//
+// It also carries the newest message of the conversation, which is what the
+// sidebar renders under the peer's name. `HasLastMessage` is needed on its own:
+// an empty conversation has no preview, and the id/content fields are zero
+// values rather than meaningful ones in that case.
 type DMRoomResponse struct {
 	RoomResponse
 	OtherUserID   string `json:"other_user_id"`
 	OtherUsername string `json:"other_username"`
 	OtherName     string `json:"other_name"`
+
+	HasLastMessage     bool      `json:"has_last_message"`
+	LastMessageID      string    `json:"last_message_id,omitempty"`
+	LastMessageContent string    `json:"last_message_content,omitempty"`
+	LastMessageIsFile  bool      `json:"last_message_is_file,omitempty"`
+	LastMessageAuthor  string    `json:"last_message_author,omitempty"`
+	LastMessageSentAt  time.Time `json:"last_message_sent_at,omitempty"`
 }

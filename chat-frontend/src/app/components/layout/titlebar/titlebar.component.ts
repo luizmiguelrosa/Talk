@@ -20,8 +20,21 @@ import { WindowService } from '@/services/window.service';
   },
   template: `
     <div class="flex h-9 select-none items-center border-b bg-sidebar" data-tauri-drag-region>
-      <span class="flex-1 truncate px-3 text-xs font-medium text-muted-foreground" data-tauri-drag-region>
-        Talk
+      <!-- The window has no native chrome, so the icon and name here are the
+           only place the running app identifies itself. The icon is the same
+           source the bundle uses, kept under assets because the webview cannot
+           read the src-tauri icons directory. -->
+      <span class="flex min-w-0 flex-1 items-center gap-2 px-3" data-tauri-drag-region>
+        <img
+          src="assets/talk-icon.png"
+          alt=""
+          class="size-4 shrink-0 rounded-sm"
+          aria-hidden="true"
+          data-tauri-drag-region
+        />
+        <span class="truncate text-xs font-medium text-muted-foreground" data-tauri-drag-region>
+          Talk
+        </span>
       </span>
 
       <div class="flex h-full items-stretch">

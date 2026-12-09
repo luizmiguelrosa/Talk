@@ -1,12 +1,16 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink } from '@angular/router';
 
 import { NgIcon, provideIcons } from '@ng-icons/core';
-import { lucideHouse, lucideMessageSquarePlus } from '@ng-icons/lucide';
+import { lucideHouse, lucideMessageSquarePlus, lucideSearch } from '@ng-icons/lucide';
 import { filter, map } from 'rxjs';
 
+import { ZardButtonComponent } from '@/shared/components/button';
 import { ZardDialogService } from '@/shared/components/dialog/dialog.service';
+import { ZardInputGroupImports } from '@/shared/components/input-group';
+import { ZardInputComponent } from '@/shared/components/input';
+import { ZardSidebarService } from '@/shared/components/sidebar/sidebar.service';
 import { ZardSidebarImports } from '@/shared/components/sidebar/sidebar.imports';
 
 import { UserAvatarComponent } from '@/components/shared/user-avatar/user-avatar.component';
@@ -25,7 +29,15 @@ import { UserService } from '@/services/user.service';
  */
 @Component({
   selector: 'app-layout-sidebar',
-  imports: [ZardSidebarImports, UserAvatarComponent, NgIcon, RouterLink],
+  imports: [
+    ZardSidebarImports,
+    ZardButtonComponent,
+    ZardInputComponent,
+    ZardInputGroupImports,
+    UserAvatarComponent,
+    NgIcon,
+    RouterLink,
+  ],
   // Explicit host box: without a definite height the panel's `h-full` resolves
   // against an auto-height ancestor and collapses to nothing.
   host: {
@@ -45,11 +57,66 @@ import { UserService } from '@/services/user.service';
       <z-sidebar-content class="p-2">
         <div z-sidebar-group class="p-0">
           <ul z-sidebar-menu>
-            <li z-sidebar-menu-item>
-              <button z-sidebar-menu-button zType="outline" (click)="newConversation()">
+            <!-- One row while expanded: the search field takes the width and the
+                 new-conversation action sits to its right as an icon-only button,
+                 so the label no longer eats a line of the rail. The button keeps
+                 its own row on the collapsed rail, where there is no field to sit
+                 beside and the icon is the whole affordance. -->
+            <li z-sidebar-menu-item class="hidden group-data-[collapsible=icon]:block">
+              <button
+                z-button
+                zType="outline"
+                zSize="icon-sm"
+                class="w-full"
+                aria-label="Nova conversa"
+                title="Nova conversa"
+                (click)="newConversation()"
+              >
                 <ng-icon name="lucideMessageSquarePlus" />
-                <span>Nova conversa</span>
               </button>
+            </li>
+
+            <!-- The search only narrows the conversation list below it, which is
+                 not visible on the icon rail, so it folds away with the field. The
+                 wrapper is what the rail's variant hides; the input keeps its own
+                 placeholder and label for assistive technology. -->
+            <li
+              z-sidebar-menu-item
+              class="group-data-[collapsible=icon]:hidden"
+              data-sidebar="search-row"
+            >
+              <div class="flex w-full items-center gap-1">
+                <!-- The same control the "Nova conversa" dialog uses: a rounded
+                     input group with the magnifier as an addon, so the two
+                     searches in the app read as one component. -->
+                <z-input-group class="rounded-full">
+                  <div z-input-group-addon>
+                    <ng-icon name="lucideSearch" class="size-4" />
+                  </div>
+                  <input
+                    z-input
+                    id="sidebar-dm-search"
+                    type="search"
+                    placeholder="Buscar conversas..."
+                    aria-label="Buscar conversas"
+                    autocomplete="off"
+                    [value]="conversations.search()"
+                    (input)="onSearch($event)"
+                  />
+                </z-input-group>
+
+                <button
+                  z-button
+                  zType="outline"
+                  zSize="icon-sm"
+                  class="shrink-0"
+                  aria-label="Nova conversa"
+                  title="Nova conversa"
+                  (click)="newConversation()"
+                >
+                  <ng-icon name="lucideMessageSquarePlus" />
+                </button>
+              </div>
             </li>
           </ul>
         </div>
@@ -79,11 +146,11 @@ import { UserService } from '@/services/user.service';
 
           <div z-sidebar-group-content>
             <ul z-sidebar-menu>
-              @for (dm of conversations.dms(); track dm.id) {
+              @for (dm of conversations.filteredDms(); track dm.id) {
                 <li z-sidebar-menu-item>
                   <a
                     z-sidebar-menu-button
-                    class="h-10"
+                    class="h-12 items-center"
                     [routerLink]="['/chat/room', dm.id]"
                     [zActive]="activeUrl() === '/chat/room/' + dm.id"
                     [zTooltip]="dm.other_username"
@@ -126,7 +193,31 @@ import { UserService } from '@/services/user.service';
                         ></span>
                       }
                     </span>
-                    <span>{{ dm.other_username }}</span>
+
+                    <!-- Name and preview share a column so the preview sits under
+                         the name rather than beside it. Both truncate: a long
+                         message must not widen the rail, and the second line is
+                         clipped with an ellipsis by the row's own width. -->
+                    <span class="flex min-w-0 flex-1 flex-col justify-center">
+                      <span class="truncate">{{ dm.other_username }}</span>
+                      @if (conversations.isPeerTyping(dm)) {
+                        <!-- The typing feedback takes the preview's place, so the
+                             row says what is happening *now* instead of what was
+                             said before. It is the three dots alone — the name above
+                             already says who — using the same animation as the
+                             bubble in the conversation, so the two read as one
+                             indicator rather than two designs. The block is exactly
+                             the 16px line the preview occupies, so the row keeps one
+                             height while the peer types instead of collapsing. -->
+                        <span class="flex h-4 items-center gap-0.5" aria-hidden="true">
+                          <span class="typing-dot size-1 rounded-full bg-muted-foreground"></span>
+                          <span class="typing-dot size-1 rounded-full bg-muted-foreground"></span>
+                          <span class="typing-dot size-1 rounded-full bg-muted-foreground"></span>
+                        </span>
+                      } @else if (conversations.preview(dm); as preview) {
+                        <span class="h-4 truncate text-xs leading-4 text-muted-foreground">{{ preview }}</span>
+                      }
+                    </span>
                   </a>
 
                   <!-- Sibling of the button, not a child: the badge's variants
@@ -156,11 +247,19 @@ import { UserService } from '@/services/user.service';
               } @empty {
                 <!-- The group label already folds away on the icon rail via its
                      variant; the empty state is a plain li, so it has to fold
-                     itself or the text overflows the 3rem rail. -->
+                     itself or the text overflows the 3rem rail. The wording tells
+                     the two empty cases apart: a query that matches nothing is not
+                     the same as having no conversations. -->
                 <li
                   class="px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden"
                 >
-                  {{ conversations.loading() ? 'Carregando...' : 'Nenhuma conversa' }}
+                  @if (conversations.loading()) {
+                    Carregando...
+                  } @else if (conversations.search().trim()) {
+                    Nenhuma conversa encontrada
+                  } @else {
+                    Nenhuma conversa
+                  }
                 </li>
               }
             </ul>
@@ -172,7 +271,7 @@ import { UserService } from '@/services/user.service';
     </z-sidebar>
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  viewProviders: [provideIcons({ lucideHouse, lucideMessageSquarePlus })],
+  viewProviders: [provideIcons({ lucideHouse, lucideMessageSquarePlus, lucideSearch })],
 })
 export class SidebarComponent {
   private readonly router = inject(Router);
@@ -183,6 +282,7 @@ export class SidebarComponent {
   protected readonly mentions = inject(MentionService);
   private readonly userService = inject(UserService);
   private readonly roomNavigation = inject(RoomNavigationService);
+  private readonly sidebarService = inject(ZardSidebarService);
 
   protected readonly home = { label: 'Início', path: '/chat/rooms', icon: 'lucideHouse' };
 
@@ -211,10 +311,24 @@ export class SidebarComponent {
 
   constructor() {
     this.conversations.refresh();
+
+    // The search field is not rendered on the icon rail, so a query must not
+    // outlive the expansion: collapsing would otherwise leave the list filtered
+    // with nothing on screen to explain why, and no way to clear it.
+    effect(() => {
+      if (this.sidebarService.state() === 'collapsed') {
+        this.conversations.search.set('');
+      }
+    });
   }
 
   protected presence(userId: string): { class: string; label: string } | null {
     return this.userService.presence(userId);
+  }
+
+  /** Narrows the conversation list as the user types; the query lives in the service. */
+  protected onSearch(event: Event): void {
+    this.conversations.search.set((event.target as HTMLInputElement).value);
   }
 
   /**

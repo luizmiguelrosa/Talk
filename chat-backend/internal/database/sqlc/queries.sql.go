@@ -263,6 +263,38 @@ func (q *Queries) DeleteRoomPermissionsForUser(ctx context.Context, arg DeleteRo
 	return err
 }
 
+const findDMByParticipants = `-- name: FindDMByParticipants :one
+SELECT r.id, r.name, r.is_dm
+FROM rooms r
+JOIN room_participants a ON a.room_id = r.id AND a.user_id = $1
+JOIN room_participants b ON b.room_id = r.id AND b.user_id = $2
+WHERE r.is_dm = true
+LIMIT 1
+`
+
+type FindDMByParticipantsParams struct {
+	UserID   string `json:"user_id"`
+	UserID_2 string `json:"user_id_2"`
+}
+
+type FindDMByParticipantsRow struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	IsDm bool   `json:"is_dm"`
+}
+
+// A DM's identity is its two participants, not its name. The name is a
+// historical artefact of the id scheme — it was `{smaller_id}-{larger_id}` when
+// ids were timestamps — so looking a DM up by a freshly composed name stopped
+// working the moment the ids became UUIDs. This resolves it the way the schema
+// actually defines it.
+func (q *Queries) FindDMByParticipants(ctx context.Context, arg FindDMByParticipantsParams) (FindDMByParticipantsRow, error) {
+	row := q.db.QueryRow(ctx, findDMByParticipants, arg.UserID, arg.UserID_2)
+	var i FindDMByParticipantsRow
+	err := row.Scan(&i.ID, &i.Name, &i.IsDm)
+	return i, err
+}
+
 const getAdminUser = `-- name: GetAdminUser :one
 SELECT id, username, email, name, created_at
 FROM users
@@ -381,10 +413,10 @@ func (q *Queries) GetGroupByName(ctx context.Context, name string) (GetGroupByNa
 const getHistory = `-- name: GetHistory :many
 SELECT m.room_id, m.author, m.content, m.is_file, m.sended_at,
        m.id, m.reply_to_id,
-       parent.room_id AS reply_room_id,
-       parent.author AS reply_author,
-       parent.content AS reply_content,
-       parent.is_file AS reply_is_file
+       COALESCE(parent.room_id, '00000000-0000-0000-0000-000000000000'::uuid) AS reply_room_id,
+       COALESCE(parent.author, '00000000-0000-0000-0000-000000000000'::uuid) AS reply_author,
+       COALESCE(parent.content, '') AS reply_content,
+       COALESCE(parent.is_file, false)::boolean AS reply_is_file
 FROM messages m
 LEFT JOIN messages parent ON parent.id = m.reply_to_id
 WHERE m.room_id = $1
@@ -392,19 +424,23 @@ ORDER BY m.sended_at, m.id
 `
 
 type GetHistoryRow struct {
-	RoomID       string      `json:"room_id"`
-	Author       string      `json:"author"`
-	Content      string      `json:"content"`
-	IsFile       bool        `json:"is_file"`
-	SendedAt     time.Time   `json:"sended_at"`
-	ID           int64       `json:"id"`
-	ReplyToID    pgtype.Int8 `json:"reply_to_id"`
-	ReplyRoomID  pgtype.Text `json:"reply_room_id"`
-	ReplyAuthor  pgtype.Text `json:"reply_author"`
-	ReplyContent pgtype.Text `json:"reply_content"`
-	ReplyIsFile  pgtype.Bool `json:"reply_is_file"`
+	RoomID       string    `json:"room_id"`
+	Author       string    `json:"author"`
+	Content      string    `json:"content"`
+	IsFile       bool      `json:"is_file"`
+	SendedAt     time.Time `json:"sended_at"`
+	ID           string    `json:"id"`
+	ReplyToID    *string   `json:"reply_to_id"`
+	ReplyRoomID  string    `json:"reply_room_id"`
+	ReplyAuthor  string    `json:"reply_author"`
+	ReplyContent string    `json:"reply_content"`
+	ReplyIsFile  bool      `json:"reply_is_file"`
 }
 
+// A reply's parent is joined in so the whole history renders without a query per
+// message. The parent columns are coalesced to non-null zero values: the LEFT
+// JOIN yields NULL for every message that is not a reply, and `reply_to_id` is
+// what distinguishes the two cases.
 func (q *Queries) GetHistory(ctx context.Context, roomID string) ([]GetHistoryRow, error) {
 	rows, err := q.db.Query(ctx, getHistory, roomID)
 	if err != nil {
@@ -444,16 +480,16 @@ WHERE id = $1
 `
 
 type GetMessageByIDRow struct {
-	ID        int64       `json:"id"`
-	RoomID    string      `json:"room_id"`
-	Author    string      `json:"author"`
-	Content   string      `json:"content"`
-	IsFile    bool        `json:"is_file"`
-	SendedAt  time.Time   `json:"sended_at"`
-	ReplyToID pgtype.Int8 `json:"reply_to_id"`
+	ID        string    `json:"id"`
+	RoomID    string    `json:"room_id"`
+	Author    string    `json:"author"`
+	Content   string    `json:"content"`
+	IsFile    bool      `json:"is_file"`
+	SendedAt  time.Time `json:"sended_at"`
+	ReplyToID *string   `json:"reply_to_id"`
 }
 
-func (q *Queries) GetMessageByID(ctx context.Context, id int64) (GetMessageByIDRow, error) {
+func (q *Queries) GetMessageByID(ctx context.Context, id string) (GetMessageByIDRow, error) {
 	row := q.db.QueryRow(ctx, getMessageByID, id)
 	var i GetMessageByIDRow
 	err := row.Scan(
@@ -880,7 +916,7 @@ type ListRoleMembersRow struct {
 	Email    string `json:"email"`
 }
 
-func (q *Queries) ListRoleMembers(ctx context.Context, roleID pgtype.Text) ([]ListRoleMembersRow, error) {
+func (q *Queries) ListRoleMembers(ctx context.Context, roleID *string) ([]ListRoleMembersRow, error) {
 	rows, err := q.db.Query(ctx, listRoleMembers, roleID)
 	if err != nil {
 		return nil, err
@@ -1055,24 +1091,52 @@ const listUserDMs = `-- name: ListUserDMs :many
 SELECT r.id, r.name, r.is_dm,
        u.id AS other_user_id,
        u.username AS other_username,
-       u.name AS other_name
+       u.name AS other_name,
+       -- The lateral below yields NULL for a conversation with no messages.
+       -- sqlc cannot infer nullability across a LATERAL join, so the columns are
+       -- coalesced here to keep the generated Go types non-pointer, and
+       -- ` + "`" + `has_last_message` + "`" + ` is what the client checks before rendering a preview.
+       (last.id IS NOT NULL)::boolean AS has_last_message,
+       COALESCE(last.id, '00000000-0000-0000-0000-000000000000'::uuid) AS last_message_id,
+       COALESCE(last.content, '') AS last_message_content,
+       COALESCE(last.is_file, false) AS last_message_is_file,
+       COALESCE(last.author, '00000000-0000-0000-0000-000000000000'::uuid) AS last_message_author,
+       COALESCE(last.sended_at, 'epoch'::timestamptz) AS last_message_sent_at
 FROM rooms r
 JOIN room_participants rp ON rp.room_id = r.id AND rp.user_id = $1
 JOIN room_participants op ON op.room_id = r.id AND op.user_id <> $1
 JOIN users u ON u.id = op.user_id AND u.is_deleted = false
+LEFT JOIN LATERAL (
+    SELECT m.id, m.content, m.is_file, m.author, m.sended_at
+    FROM messages m
+    WHERE m.room_id = r.id
+    ORDER BY m.sended_at DESC, m.id DESC
+    LIMIT 1
+) last ON true
 WHERE r.is_dm = true
-ORDER BY r.created_at
+ORDER BY COALESCE(last.sended_at, r.created_at) DESC, r.created_at DESC
 `
 
 type ListUserDMsRow struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	IsDm          bool   `json:"is_dm"`
-	OtherUserID   string `json:"other_user_id"`
-	OtherUsername string `json:"other_username"`
-	OtherName     string `json:"other_name"`
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	IsDm               bool      `json:"is_dm"`
+	OtherUserID        string    `json:"other_user_id"`
+	OtherUsername      string    `json:"other_username"`
+	OtherName          string    `json:"other_name"`
+	HasLastMessage     bool      `json:"has_last_message"`
+	LastMessageID      string    `json:"last_message_id"`
+	LastMessageContent string    `json:"last_message_content"`
+	LastMessageIsFile  bool      `json:"last_message_is_file"`
+	LastMessageAuthor  string    `json:"last_message_author"`
+	LastMessageSentAt  time.Time `json:"last_message_sent_at"`
 }
 
+// The sidebar shows the newest message of each conversation, so it is resolved
+// in the same query rather than by walking every room's history on the client.
+// The index on (room_id, sended_at DESC, id DESC) serves this lookup directly.
+// A conversation with something in it is also more useful at the top, and a tied
+// timestamp falls back to the room's own creation time so the order is stable.
 func (q *Queries) ListUserDMs(ctx context.Context, userID string) ([]ListUserDMsRow, error) {
 	rows, err := q.db.Query(ctx, listUserDMs, userID)
 	if err != nil {
@@ -1089,6 +1153,12 @@ func (q *Queries) ListUserDMs(ctx context.Context, userID string) ([]ListUserDMs
 			&i.OtherUserID,
 			&i.OtherUsername,
 			&i.OtherName,
+			&i.HasLastMessage,
+			&i.LastMessageID,
+			&i.LastMessageContent,
+			&i.LastMessageIsFile,
+			&i.LastMessageAuthor,
+			&i.LastMessageSentAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1313,22 +1383,24 @@ func (q *Queries) RoomNameExistsExcluding(ctx context.Context, arg RoomNameExist
 }
 
 const saveMessage = `-- name: SaveMessage :one
-INSERT INTO messages (room_id, author, content, is_file, reply_to_id, sended_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO messages (id, room_id, author, content, is_file, reply_to_id, sended_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id
 `
 
 type SaveMessageParams struct {
-	RoomID    string      `json:"room_id"`
-	Author    string      `json:"author"`
-	Content   string      `json:"content"`
-	IsFile    bool        `json:"is_file"`
-	ReplyToID pgtype.Int8 `json:"reply_to_id"`
-	SendedAt  time.Time   `json:"sended_at"`
+	ID        string    `json:"id"`
+	RoomID    string    `json:"room_id"`
+	Author    string    `json:"author"`
+	Content   string    `json:"content"`
+	IsFile    bool      `json:"is_file"`
+	ReplyToID *string   `json:"reply_to_id"`
+	SendedAt  time.Time `json:"sended_at"`
 }
 
-func (q *Queries) SaveMessage(ctx context.Context, arg SaveMessageParams) (int64, error) {
+func (q *Queries) SaveMessage(ctx context.Context, arg SaveMessageParams) (string, error) {
 	row := q.db.QueryRow(ctx, saveMessage,
+		arg.ID,
 		arg.RoomID,
 		arg.Author,
 		arg.Content,
@@ -1336,7 +1408,7 @@ func (q *Queries) SaveMessage(ctx context.Context, arg SaveMessageParams) (int64
 		arg.ReplyToID,
 		arg.SendedAt,
 	)
-	var id int64
+	var id string
 	err := row.Scan(&id)
 	return id, err
 }
@@ -1346,8 +1418,8 @@ UPDATE users SET role_id = $2 WHERE id = $1
 `
 
 type SetUserRoleParams struct {
-	ID     string      `json:"id"`
-	RoleID pgtype.Text `json:"role_id"`
+	ID     string  `json:"id"`
+	RoleID *string `json:"role_id"`
 }
 
 func (q *Queries) SetUserRole(ctx context.Context, arg SetUserRoleParams) error {

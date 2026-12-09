@@ -2,13 +2,12 @@ package user
 
 import (
 	"chat-backend/internal/database/sqlc"
+	"chat-backend/internal/uuid"
 	"context"
 	"errors"
 	"log"
 	"os"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -22,8 +21,9 @@ const (
 	DefaultSystemPassword = "system1234"
 	DefaultSystemName     = "System"
 	// Permissions are borne by groups, so the bootstrap account has to join the
-	// seeded Admin group; the display role grants nothing.
-	systemGroupID = "group-admin"
+	// seeded Admin group. The group is resolved by name: its id is a generated
+	// UUID, so there is no fixed value to reference.
+	systemGroupName = "Admin"
 )
 
 // EnsureSystemUser creates the bootstrap account when the database has no live
@@ -57,6 +57,13 @@ func EnsureSystemUser(ctx context.Context, pool *pgxpool.Pool) (bool, string, er
 		return false, "", err
 	}
 
+	// The Admin group must exist before the account can join it. It is seeded by
+	// the migrations, so a miss here means the database was not migrated.
+	adminGroup, err := q.GetGroupByName(ctx, systemGroupName)
+	if err != nil {
+		return false, "", errors.New("system user: the Admin group is missing; apply the migrations first")
+	}
+
 	// A soft-deleted row still holds the unique username. Reviving it is the
 	// recovery path when every live account is gone, and it avoids a unique
 	// violation that would otherwise stop the server from starting.
@@ -81,7 +88,7 @@ func EnsureSystemUser(ctx context.Context, pool *pgxpool.Pool) (bool, string, er
 		}
 		if err := q.AddGroupMember(ctx, sqlc.AddGroupMemberParams{
 			UserID:  revived.ID,
-			GroupID: systemGroupID,
+			GroupID: adminGroup.ID,
 		}); err != nil {
 			return false, "", err
 		}
@@ -90,7 +97,7 @@ func EnsureSystemUser(ctx context.Context, pool *pgxpool.Pool) (bool, string, er
 		return true, username, nil
 	}
 
-	id := strconv.FormatInt(time.Now().UnixNano(), 10)
+	id := uuid.New()
 	if err := q.CreateAdminUser(ctx, sqlc.CreateAdminUserParams{
 		ID:       id,
 		Username: strings.TrimSpace(username),
@@ -102,7 +109,7 @@ func EnsureSystemUser(ctx context.Context, pool *pgxpool.Pool) (bool, string, er
 	}
 	if err := q.AddGroupMember(ctx, sqlc.AddGroupMemberParams{
 		UserID:  id,
-		GroupID: systemGroupID,
+		GroupID: adminGroup.ID,
 	}); err != nil {
 		return false, "", err
 	}

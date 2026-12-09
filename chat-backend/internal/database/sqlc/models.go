@@ -6,8 +6,6 @@ package sqlc
 
 import (
 	"time"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type File struct {
@@ -41,13 +39,13 @@ type GroupPermission struct {
 }
 
 type Message struct {
-	ID        int64       `json:"id"`
-	RoomID    string      `json:"room_id"`
-	Author    string      `json:"author"`
-	Content   string      `json:"content"`
-	IsFile    bool        `json:"is_file"`
-	ReplyToID pgtype.Int8 `json:"reply_to_id"`
-	SendedAt  time.Time   `json:"sended_at"`
+	ID        string    `json:"id"`
+	RoomID    string    `json:"room_id"`
+	Author    string    `json:"author"`
+	Content   string    `json:"content"`
+	IsFile    bool      `json:"is_file"`
+	ReplyToID *string   `json:"reply_to_id"`
+	SendedAt  time.Time `json:"sended_at"`
 }
 
 type Role struct {
@@ -83,13 +81,13 @@ type RoomPermission struct {
 }
 
 type User struct {
-	ID        string      `json:"id"`
-	Username  string      `json:"username"`
-	Password  string      `json:"password"`
-	Name      string      `json:"name"`
-	Role      string      `json:"role"`
-	Email     string      `json:"email"`
-	RoleID    pgtype.Text `json:"role_id"`
-	IsDeleted bool        `json:"is_deleted"`
-	CreatedAt time.Time   `json:"created_at"`
+	ID        string    `json:"id"`
+	Username  string    `json:"username"`
+	Password  string    `json:"password"`
+	Name      string    `json:"name"`
+	Role      string    `json:"role"`
+	Email     string    `json:"email"`
+	RoleID    *string   `json:"role_id"`
+	IsDeleted bool      `json:"is_deleted"`
+	CreatedAt time.Time `json:"created_at"`
 }

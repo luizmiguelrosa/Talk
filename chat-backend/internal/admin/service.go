@@ -2,11 +2,10 @@ package admin
 
 import (
 	"chat-backend/internal/permissions"
+	"chat-backend/internal/uuid"
 	"context"
 	"errors"
-	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -470,7 +469,7 @@ func (s *adminService) role(ctx context.Context, id string) (Role, error) {
 }
 
 func newID() string {
-	return strconv.FormatInt(time.Now().UnixNano(), 10)
+	return uuid.New()
 }
 
 func uniquePermissions(input []string) []string {

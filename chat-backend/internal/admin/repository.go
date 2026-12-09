@@ -6,7 +6,6 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -228,9 +227,16 @@ func (r *postgresRepository) SoftDeleteUser(ctx context.Context, id string) erro
 }
 
 func (r *postgresRepository) SetUserRole(ctx context.Context, userID, roleID string) error {
+	// An empty role id clears the label. The column is nullable, so it travels as
+	// a pointer rather than a zero-value string that would fail as a uuid.
+	var role *string
+	if roleID != "" {
+		role = &roleID
+	}
+
 	return r.q.SetUserRole(ctx, sqlc.SetUserRoleParams{
 		ID:     userID,
-		RoleID: pgtype.Text{String: roleID, Valid: roleID != ""},
+		RoleID: role,
 	})
 }
 
@@ -388,7 +394,7 @@ func (r *postgresRepository) ListRoles(ctx context.Context) ([]Role, error) {
 }
 
 func (r *postgresRepository) roleMembers(ctx context.Context, roleID string) ([]Member, error) {
-	rows, err := r.q.ListRoleMembers(ctx, pgtype.Text{String: roleID, Valid: true})
+	rows, err := r.q.ListRoleMembers(ctx, &roleID)
 	if err != nil {
 		return nil, err
 	}

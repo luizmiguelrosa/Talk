@@ -43,7 +43,10 @@ import { WebSocketService } from '@/services/websocket.service';
         <ng-icon name="lucideMenu" />
       </button>
 
-      <p class="text-lg font-medium">Talk</p>
+      <!-- The product name is deliberately absent here: it already labels the
+           window in the title bar, and repeating it beside the sidebar toggle
+           pushed the connection pill and the account away from the left edge for
+           no information gain. -->
 
       <!-- The service reconnects on its own, so the pill is a status, not an
            action: it disappears the moment a reconnect succeeds. -->

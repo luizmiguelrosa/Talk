@@ -45,7 +45,16 @@ import { UserAvatarComponent } from '@/components/shared/user-avatar/user-avatar
                   [name]="dm.other_name"
                   [username]="dm.other_username"
                 />
-                <span class="truncate">{{ dm.other_name || dm.other_username }}</span>
+
+                <!-- Name and preview stack in one column so the newest message
+                     reads as part of the conversation row. Both truncate: the
+                     row must not widen for a long message. -->
+                <span class="flex min-w-0 flex-1 flex-col">
+                  <span class="truncate">{{ dm.other_name || dm.other_username }}</span>
+                  @if (conversations.preview(dm); as preview) {
+                    <span class="truncate text-xs text-muted-foreground">{{ preview }}</span>
+                  }
+                </span>
 
                 <span class="ml-auto flex shrink-0 items-center gap-1">
                   @if (mentions.unreadFor(dm.id); as mentionCount) {
