@@ -40,3 +40,9 @@ testem.log
 # System files
 .DS_Store
 Thumbs.db
+
+# The updater signing key. The public half lives in `tauri.conf.json`; this half
+# can sign an update the app would accept, so it must never be committed. The
+# release workflow reads it from the TAURI_SIGNING_PRIVATE_KEY secret instead.
+/src-tauri/.updater-key
+/src-tauri/.updater-key.pub

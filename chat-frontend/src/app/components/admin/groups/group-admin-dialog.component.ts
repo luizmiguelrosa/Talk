@@ -73,13 +73,9 @@ const DEFAULT_GROUP_COLOR = '#00519F';
                   </span>
                   <span class="flex shrink-0 flex-wrap justify-end gap-1">
                     @if (member.role) {
-                      <span
-                        class="rounded-full px-2 py-0.5 text-xs"
-                        [style.background]="member.role.color"
-                        [style.color]="'#ffffff'"
-                      >
-                        {{ member.role.name }}
-                      </span>
+                      <!-- The role is muted text, not a coloured chip: it is a
+                           label, and only the groups beside it carry colour. -->
+                      <span class="truncate text-xs text-muted-foreground">{{ member.role.name }}</span>
                     }
                     @for (memberGroup of member.groups; track memberGroup.id) {
                       <span

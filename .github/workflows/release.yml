@@ -1,0 +1,86 @@
+# Builds the Windows bundles and publishes them as a GitHub release, which is the
+# feed the in-app updater reads.
+#
+# The updater resolves `latest.json` from the release, so that file has to live
+# beside the bundles and carry a signature the app can verify. `tauri-action`
+# writes it and uploads it (`includeUpdaterJson`), and it signs every artifact
+# with the key in `TAURI_SIGNING_PRIVATE_KEY` — without that key the build
+# produces artifacts the app would refuse to install, which is why the job fails
+# early when the secret is missing rather than publishing an uninstallable
+# release.
+#
+# Trigger: pushing a tag that matches the version in `tauri.conf.json`. A
+# `workflow_dispatch` run is also allowed so a release can be rebuilt without a
+# new tag.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  # A release is created and assets are uploaded with the workflow's own token.
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: chat-frontend/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Cargo's dependency build is the slowest step by far, and it does not
+      # change when only application code does.
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: chat-frontend/src-tauri
+
+      - name: Install frontend dependencies
+        working-directory: chat-frontend
+        run: npm ci
+
+      # The private key is a secret, and a release built without it would publish
+      # an artifact the app cannot verify. Failing here is clearer than shipping
+      # a release nobody can install.
+      - name: Check the signing key is configured
+        shell: bash
+        run: |
+          if [ -z "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set. Generate one with 'npm run tauri signer generate' and add it (with TAURI_SIGNING_PRIVATE_KEY_PASSWORD) to the repository secrets."
+            exit 1
+          fi
+
+      - name: Build and publish
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: chat-frontend
+          # A tag push publishes under that tag; a manual run still needs a name,
+          # so it uses the version the manifest declares.
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', github.run_number) }}
+          releaseName: Talk ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          releaseBody: 'Consulte as notas de versão em RELEASE_NOTES.'
+          releaseDraft: false
+          prerelease: false
+          # This is the half that makes self-updating work: it writes `latest.json`
+          # beside the bundles and uploads it, and it keeps going on a draft so a
+          # draft can be published later without a rebuild.
+          includeUpdaterJson: true

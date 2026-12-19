@@ -12,7 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { DatePipe } from '@angular/common';
+import { DOCUMENT, DatePipe } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
 import { filter, finalize, forkJoin, map, switchMap, tap } from 'rxjs';
 
@@ -21,7 +21,7 @@ import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
 
 import { NgIcon, provideIcons } from '@ng-icons/core';
-import { lucideBell, lucideBellOff, lucideDownload, lucideFile, lucideHash, lucideLoaderCircle, lucideReply } from '@ng-icons/lucide';
+import { lucideBell, lucideBellOff, lucideDownload, lucideFile, lucideHash, lucideLoaderCircle, lucidePanelLeftOpen, lucideReply } from '@ng-icons/lucide';
 
 import { ZardButtonComponent } from '@/shared/components/button';
 import { ZardDialogService } from '@/shared/components/dialog/dialog.service';
@@ -41,6 +41,7 @@ import { FileService } from '@/services/file.service';
 import { ImageCacheService } from '@/services/image-cache.service';
 import { MentionService } from '@/services/mention.service';
 import { NotificationService } from '@/services/notification.service';
+import { RoomListStateService } from '@/services/room-list-state.service';
 import { RoomService } from '@/services/room.service';
 import { UserService } from '@/services/user.service';
 import { WebSocketService } from '@/services/websocket.service';
@@ -62,6 +63,18 @@ const TYPING_IDLE_MS = 2500;
  * follows new messages, which is where it sits once the list is long.
  */
 const STICK_THRESHOLD_PX = 48;
+
+/**
+ * How long the composer-focus effect waits between attempts while the room view
+ * is still being built, and how many attempts it makes before giving up.
+ *
+ * The field has to exist before it can be focused, and on a route change the
+ * component that owns it is created a render later than the room itself. Five
+ * short turns cover that handoff; a room that renders no composer at all (an
+ * error state, a locked room) stops after them instead of spinning.
+ */
+const FOCUS_RETRY_MS = 60;
+const FOCUS_RETRY_LIMIT = 5;
 
 /**
  * Stable identity for a message. The server stamps `sentAt` per message, so the
@@ -149,6 +162,26 @@ function isImageAttachment(attachment: FileAttachment): boolean {
   },
   template: `
     <div class="flex h-14 shrink-0 items-center gap-2 border-b px-4">
+      <!-- The way back once the public room list is folded away. It sits to the
+           left of the room title — "‹ # geral" — because that is exactly where
+           the list used to be, so the control appears in the position the user
+           just collapsed and reads as "reopen that". It is rendered only for a
+           public room, where there is a list to reopen. -->
+      @if (listState.hiddenNow() && !isDmRoute()) {
+        <button
+          z-button
+          zType="ghost"
+          zSize="icon-sm"
+          type="button"
+          class="-ml-2 shrink-0"
+          aria-label="Mostrar lista de salas"
+          title="Mostrar lista de salas"
+          (click)="showRoomList()"
+        >
+          <ng-icon name="lucidePanelLeftOpen" />
+        </button>
+      }
+
       @if (dm(); as conversation) {
         <span class="relative shrink-0">
           <app-user-avatar
@@ -271,6 +304,8 @@ function isImageAttachment(attachment: FileAttachment): boolean {
               [class.bg-bubble-received]="!isOwn(row.message)"
               [class.border]="!isOwn(row.message)"
               [class.border-border]="!isOwn(row.message)"
+              [class.bubble-run-start-own]="isOwn(row.message) && !row.continuation"
+              [class.bubble-run-start-received]="!isOwn(row.message) && !row.continuation"
             >
               @if (row.message.reply_to; as quoted) {
                 <!-- The quoted message sits above the reply, WhatsApp-style. Clicking
@@ -424,7 +459,11 @@ function isImageAttachment(attachment: FileAttachment): boolean {
       </div>
     }
 
+    <!-- The room's DOM query is confined to the class below: the field is a
+         viewChild of this component, so focusing it from the room's constructor
+         needs an accessor rather than a document-wide lookup. -->
     <chat-message-input
+      #composer
       [isDm]="!!dm()"
       [replyTo]="replyTarget()"
       [disabled]="!canSend()"
@@ -451,10 +490,11 @@ function isImageAttachment(attachment: FileAttachment): boolean {
     }
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  viewProviders: [provideIcons({ lucideHash, lucideBell, lucideBellOff, lucideFile, lucideDownload, lucideLoaderCircle, lucideReply })],
+  viewProviders: [provideIcons({ lucideHash, lucideBell, lucideBellOff, lucideFile, lucideDownload, lucideLoaderCircle, lucideReply, lucidePanelLeftOpen })],
 })
 export class ChatRoomComponent {
   private readonly injector = inject(Injector);
+  private readonly document = inject(DOCUMENT);
 
   /**
    * Only an estimate for the fixed-size strategy: rows are wrapped text, so
@@ -477,6 +517,8 @@ export class ChatRoomComponent {
   protected readonly notifications = inject(NotificationService);
   protected readonly mentions = inject(MentionService);
   protected readonly socket = inject(WebSocketService);
+  /** Shared with the room list: this header carries the "reopen" control. */
+  protected readonly listState = inject(RoomListStateService);
 
   protected readonly skeletonRows = [1, 2, 3, 4];
 
@@ -547,6 +589,7 @@ export class ChatRoomComponent {
   private typingStopTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly viewport = viewChild<CdkVirtualScrollViewport>('viewport');
+  private readonly composer = viewChild<MessageInputComponent>('composer');
 
     /**
      * A pending request to move to the newest message, consumed by the effect
@@ -639,10 +682,13 @@ export class ChatRoomComponent {
       const attachment = parseAttachment(message);
 
       // A run continues when the previous message is from the same author and
-      // arrived within the grouping window. Own messages never show an avatar, so
-      // their continuations are irrelevant.
+      // arrived within the grouping window. A reply never continues a run: it
+      // carries a quote block, so it opens its own bubble and takes the tail —
+      // a quote wedged into a continuation would read as part of the message
+      // above it.
       const continuation =
         previous !== undefined &&
+        message.reply_to === undefined &&
         previous.author === message.author &&
         Math.abs(new Date(message.sentAt).getTime() - new Date(previous.sentAt).getTime()) < GROUP_GAP_MS;
 
@@ -675,6 +721,78 @@ export class ChatRoomComponent {
       if (this.highlightTimer !== null) {
         clearTimeout(this.highlightTimer);
       }
+    });
+
+    // Opening a conversation puts the caret in the composer, so the first thing
+    // the user types goes into the chat instead of nowhere.
+    //
+    // The work is retried until the field actually exists rather than done once.
+    // `viewChild` is a signal that resolves *after* the view it belongs to is
+    // created; on a room change the outlet tears the room view down and builds it
+    // again, so a single `afterNextRender` fires while `composer()` is still
+    // undefined and the focus is silently skipped for good. Retrying is what
+    // makes the caret land once the field is really there.
+    effect(onCleanup => {
+      const roomId = this.roomId();
+      // The room's writability is part of the dependency list on purpose: for a
+      // public room it is unknown until the room list lands, so waiting for it
+      // here is what makes the focus happen once the answer arrives instead of
+      // being skipped because the composer looked read-only at first paint.
+      const writable = this.canSend();
+
+      if (!roomId || !writable) {
+        return;
+      }
+
+      const done = { value: false };
+      let attempts = 0;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const attempt = (): void => {
+        if (done.value) {
+          return;
+        }
+
+        // After the next render, or the field does not exist yet on the first pass
+        // and on a room change the outlet has not swapped the view back in.
+        afterNextRender(
+          () => {
+            if (done.value) {
+              return;
+            }
+
+            const composer = this.composer();
+            if (composer) {
+              // Only if the user has not already put the caret somewhere else: a
+              // navigation that lands while they are typing in another field must
+              // not yank the focus out from under them.
+              if (!this.hasFocusElsewhere()) {
+                composer.focusField();
+              }
+              done.value = true;
+              return;
+            }
+
+            // The room view is still being built. Try again on the next turn,
+            // bounded so a room that never renders a composer cannot spin.
+            attempts += 1;
+            if (attempts < FOCUS_RETRY_LIMIT) {
+              timer = setTimeout(attempt, FOCUS_RETRY_MS);
+            }
+          },
+          { injector: this.injector },
+        );
+      };
+
+      attempt();
+
+      onCleanup(() => {
+        done.value = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      });
     });
 
     this.scrollWhenReady();
@@ -1278,6 +1396,34 @@ export class ChatRoomComponent {
 
   protected toggleNotifications(roomId: string): void {
     this.notifications.toggleBlock(roomId);
+  }
+
+  /** Reopens the public room list from the header control. */
+  protected showRoomList(): void {
+    this.listState.show();
+  }
+
+  /**
+   * Whether the caret sits in a text field that is not the composer. The focus
+   * effect declines to move it in that case, so a navigation that lands while the
+   * user is typing in the conversation search does not steal the keystroke.
+   */
+  private hasFocusElsewhere(): boolean {
+    const active = this.document.activeElement;
+    if (!(active instanceof HTMLElement) || active === this.document.body) {
+      return false;
+    }
+
+    if (active.closest('chat-message-input')) {
+      return false;
+    }
+
+    return (
+      active.isContentEditable ||
+      active instanceof HTMLTextAreaElement ||
+      active instanceof HTMLSelectElement ||
+      (active instanceof HTMLInputElement && active.type !== 'button')
+    );
   }
 
   /** Row identity for the virtual for-loop; index is stable for an append-only list. */

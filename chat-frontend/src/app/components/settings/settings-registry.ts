@@ -2,10 +2,12 @@ import { inject, type Injector } from '@angular/core';
 import { tap, type Observable } from 'rxjs';
 
 import { AuthService } from '@/services/auth.service';
+import { AutostartService, type TrayMode } from '@/services/autostart.service';
 import { FileService } from '@/services/file.service';
 import { CACHE_TTL_OPTIONS, ImageCacheService } from '@/services/image-cache.service';
 import { StartupService, type StartupMode } from '@/services/startup.service';
 import { ThemeService } from '@/services/theme.service';
+import { UpdateService } from '@/services/update.service';
 
 /** One selectable value of a `choice` setting. */
 export interface SettingOption {
@@ -20,6 +22,15 @@ interface SettingControlBase {
   readonly description: string;
   /** Extra terms the search should match, beyond the label. */
   readonly keywords?: readonly string[];
+  /**
+   * Whether the control accepts input right now, plus the sentence explaining
+   * why not. A control that only applies under another setting — the start-up
+   * placement only matters once the app is registered to start — is rendered
+   * disabled with its reason, instead of being hidden: hiding it would make the
+   * screen change shape when a switch is flipped, and the user would lose the
+   * answer to "where would it open?" the moment they turned the feature off.
+   */
+  readonly enabled?: () => { enabled: boolean; reason?: string };
 }
 
 /** An on/off setting, rendered as a switch. */
@@ -50,6 +61,19 @@ export interface FileSettingControl extends SettingControlBase {
 }
 
 /**
+ * A read-only view of the update channel, rendered with the installed version,
+ * the check action and the download/install progress.
+ *
+ * It has no `read`/`write` because the update state is not a stored preference —
+ * it is live status owned by `UpdateService`, which the dialog reads directly.
+ * Keeping it as a control type rather than a bespoke section is what lets the
+ * registry stay the single description of what the settings screen contains.
+ */
+export interface UpdatesSettingControl extends SettingControlBase {
+  readonly render: 'updates';
+}
+
+/**
  * The shape every setting implements. Keeping the control behind this union
  * means the dialog renders settings generically — adding one is a data change,
  * not a template change.
@@ -58,7 +82,8 @@ export type SettingControl =
   | SwitchSettingControl
   | ChoiceSettingControl
   | CacheSettingControl
-  | FileSettingControl;
+  | FileSettingControl
+  | UpdatesSettingControl;
 
 /**
  * A group of related settings inside a category. The tree is categories →
@@ -155,6 +180,98 @@ function startupSettings(injector: Injector): SettingCategory {
           },
         ],
       },
+      {
+        id: 'autostart',
+        label: 'Com o sistema',
+        description: 'Se o aplicativo inicia junto com o sistema operacional.',
+        settings: [
+          {
+            render: 'switch',
+            label: 'Abrir ao iniciar o sistema',
+            description:
+              'Registra o aplicativo para abrir junto com o sistema operacional nesta máquina.',
+            keywords: [
+              'iniciar',
+              'startup',
+              'autostart',
+              'sistema',
+              'login',
+              'boot',
+              'automaticamente',
+            ],
+            // The platform is the authority: the switch reads the real OS entry,
+            // so a change made outside the app is reflected here too.
+            read: () => injector.get(AutostartService).enabled(),
+            write: value => void injector.get(AutostartService).setEnabled(value),
+          },
+          {
+            render: 'choice',
+            label: 'Onde abrir',
+            description:
+              'A barra de tarefas mostra um botão; a área de ícones ocultos fica só com o ícone ao lado do relógio.',
+            keywords: ['bandeja', 'tray', 'taskbar', 'barra de tarefas', 'ícones ocultos', 'oculto'],
+            // The placement only means anything once the app is registered to
+            // start, so it reads as disabled with that reason rather than staying
+            // editable while it changes nothing.
+            enabled: () => {
+              const autostart = injector.get(AutostartService);
+              return autostart.enabled()
+                ? { enabled: true }
+                : {
+                    enabled: false,
+                    reason: 'Disponível quando o aplicativo abre ao iniciar o sistema.',
+                  };
+            },
+            options: [
+              {
+                value: 'taskbar',
+                label: 'Na barra de tarefas',
+                description: 'Mostra o botão da janela na barra de tarefas.',
+              },
+              {
+                value: 'tray',
+                label: 'Na área de ícones ocultos',
+                description:
+                  'Abre minimizado na bandeja. Clique com o botão direito no ícone para abrir, mudar o status, desconectar ou fechar.',
+              },
+            ],
+            read: () => injector.get(AutostartService).mode(),
+            write: value => injector.get(AutostartService).setMode(value as TrayMode),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function updateSettings(injector: Injector): SettingCategory {
+  return {
+    id: 'updates',
+    label: 'Atualizações',
+    icon: 'lucideRefreshCw',
+    groups: [
+      {
+        id: 'channel',
+        label: 'Atualizações',
+        description: 'Como o aplicativo se mantém atualizado.',
+        settings: [
+          {
+            render: 'switch',
+            label: 'Atualizações automáticas',
+            description:
+              'Verifica uma nova versão ao iniciar e a cada hora. Desligado, a verificação só acontece quando você pedir.',
+            keywords: ['update', 'atualização', 'atualizar', 'automático', 'versão', 'automatic'],
+            read: () => injector.get(UpdateService).automatic(),
+            write: value => injector.get(UpdateService).setAutomatic(value),
+          },
+          {
+            render: 'updates',
+            label: 'Versão instalada',
+            description: 'A versão em execução e o andamento de uma atualização.',
+            keywords: ['versão', 'version', 'atualizar', 'update', 'verificar', 'check'],
+          },
+        ],
+      },
     ],
   };
 }
@@ -239,6 +356,7 @@ export function buildSettingsRegistry(injector: Injector): readonly SettingCateg
   return [
     appearanceSettings(injector),
     startupSettings(injector),
+    updateSettings(injector),
     profileSettings(injector),
     cacheSettings(injector),
   ];

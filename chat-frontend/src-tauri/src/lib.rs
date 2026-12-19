@@ -1,4 +1,9 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+mod platform;
+mod tray;
+
+use tauri::Manager;
+
 #[tauri::command]
 fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
@@ -15,6 +20,31 @@ fn get_api_url() -> Option<String> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// Hides the window instead of exiting, and says so, so the front end can decide
+/// whether the tray icon is the only remaining way back.
+///
+/// Closing to the tray is what the "open in the hidden-icons area" startup choice
+/// implies: a user who asked for no taskbar button would otherwise lose the app
+/// on the first close.
+#[tauri::command]
+fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
+    window.hide().map_err(|err| err.to_string())
+}
+
+/// Shows or hides the taskbar button for this window.
+///
+/// The "open in the hidden-icons area" choice is a window property, not an
+/// autostart one: the OS startup entry says *when* the app runs, this says *how*
+/// it presents itself while running. `skip_taskbar` is the Win32 equivalent of
+/// giving the process no taskbar button, which is what leaves the tray icon as
+/// the only way to reach it.
+#[tauri::command]
+fn set_tray_mode(window: tauri::Window, tray_only: bool) -> Result<(), String> {
+    window
+        .set_skip_taskbar(tray_only)
+        .map_err(|err| err.to_string())
 }
 
 /// Registers this executable as a notification sender on Windows.
@@ -88,7 +118,22 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .invoke_handler(tauri::generate_handler![greet, get_api_url])
+        // The updater and the relaunch it needs once an update is installed.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        // `MacosLauncher::LaunchAgent` is the only backend macOS offers; the
+        // Windows backend is the Run key and needs no argument.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            get_api_url,
+            hide_to_tray,
+            set_tray_mode,
+            platform::get_idle_seconds
+        ])
         .setup(|app| {
             // The window title and the bundle identifier are the two values the
             // notification platform needs to recognise this app.
@@ -97,6 +142,34 @@ pub fn run() {
                 &config.identifier,
                 config.product_name.as_deref().unwrap_or("Talk"),
             );
+
+            let handle = app.handle().clone();
+
+            // The tray has to exist before the window can be hidden, since it is
+            // then the only way back.
+            tray::init(&handle);
+
+            // The OS signals need the window, so they are installed after it is
+            // created. `setup` runs on the main thread with the window live.
+            platform::init(&handle);
+
+            // A window closed to the tray would otherwise be gone for good on the
+            // next launch, so the app keeps running while the window is hidden
+            // and exits through the tray's own "Fechar" entry.
+            if let Some(window) = app.get_webview_window("main") {
+                let window_handle = handle.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        // Only when the tray icon is actually there to return
+                        // from; otherwise closing must really close.
+                        if window_handle.tray_by_id("talk-tray").is_some() {
+                            api.prevent_close();
+                            let _ = window_handle.get_webview_window("main").map(|w| w.hide());
+                        }
+                    }
+                });
+            }
+
             Ok(())
         })
         .run(tauri::generate_context!())

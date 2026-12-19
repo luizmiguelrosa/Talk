@@ -97,7 +97,7 @@ import { UserService } from '@/services/user.service';
                     z-input
                     id="sidebar-dm-search"
                     type="search"
-                    placeholder="Buscar conversas..."
+                    placeholder="Buscar conversas"
                     aria-label="Buscar conversas"
                     autocomplete="off"
                     [value]="conversations.search()"

@@ -65,10 +65,10 @@ import type { UserAdminDialogData } from './user-admin-dialog.component';
                   <td z-table-cell class="text-muted-foreground">{{ user.email || '—' }}</td>
                   <td z-table-cell>
                     @if (user.role) {
-                      <z-badge zType="outline" class="gap-1">
-                        <span class="size-2 rounded-full" [style.background]="user.role.color"></span>
-                        {{ user.role.name }}
-                      </z-badge>
+                      <!-- The role is a plain badge with no colour dot. Colour
+                           belongs to groups, which are the permission-bearing
+                           entity; a role only labels. -->
+                      <z-badge zType="outline">{{ user.role.name }}</z-badge>
                     } @else {
                       <span class="text-muted-foreground">Sem cargo</span>
                     }

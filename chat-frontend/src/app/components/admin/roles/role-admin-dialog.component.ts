@@ -20,9 +20,17 @@ export interface RoleAdminDialogData {
 const DEFAULT_ROLE_COLOR = '#00519F';
 
 /**
- * Create/edit a role (name and colour) and manage its members. Removing a member
- * only drops that membership; the user account, its other roles, and its history
- * stay intact.
+ * Create/edit a role and manage its members. A role is a display label that
+ * grants nothing, so it has no colour of its own — colour belongs to groups,
+ * which are the permission-bearing entity.
+ *
+ * The backend still stores a colour column for roles, and the DTO requires it.
+ * Rather than a schema migration to drop it, the value is carried silently: an
+ * edit keeps whatever the role already had and a create uses the default, so the
+ * colour exists only as historical data and is never shown or chosen again.
+ *
+ * Removing a member only drops that membership; the user account, its other
+ * groups, and its history stay intact.
  */
 @Component({
   selector: 'admin-role-dialog',
@@ -41,21 +49,6 @@ const DEFAULT_ROLE_COLOR = '#00519F';
             (input)="name.set(valueOf($event))"
           />
         </div>
-
-        <div z-field>
-          <label z-field-label for="admin-role-color">Cor</label>
-          <span class="flex items-center gap-2">
-            <input
-              id="admin-role-color"
-              type="color"
-              class="size-9 shrink-0 cursor-pointer rounded-md border bg-transparent p-1"
-              [value]="color()"
-              (input)="color.set(valueOf($event))"
-            />
-            <span class="text-sm text-muted-foreground">{{ color() }}</span>
-            <span class="ml-auto size-3 rounded-full" [style.background]="color()"></span>
-          </span>
-        </div>
       </div>
 
       @if (role(); as current) {
@@ -73,13 +66,10 @@ const DEFAULT_ROLE_COLOR = '#00519F';
                   </span>
                   <span class="flex shrink-0 flex-wrap justify-end gap-1">
                     @if (member.role) {
-                      <span
-                        class="rounded-full px-2 py-0.5 text-xs"
-                        [style.background]="member.role.color"
-                        [style.color]="'#ffffff'"
-                      >
-                        {{ member.role.name }}
-                      </span>
+                      <!-- The role is muted text: it is a label, not a coloured
+                           entity, and the group chips beside it are what carry
+                           colour. -->
+                      <span class="truncate text-xs text-muted-foreground">{{ member.role.name }}</span>
                     }
                     @for (memberGroup of member.groups; track memberGroup.id) {
                       <span
@@ -125,7 +115,12 @@ export class RoleAdminDialogComponent {
 
   protected readonly role = signal<AdminRole | null>(this.data.role);
   protected readonly name = signal(this.data.role?.name ?? '');
-  protected readonly color = signal(this.data.role?.color ?? DEFAULT_ROLE_COLOR);
+  /**
+   * Carried, never edited. The API still requires a colour, so an existing role
+   * keeps its own and a new one gets the default; no control writes this, which
+   * is what makes roles colourless in practice.
+   */
+  private readonly color = signal(this.data.role?.color ?? DEFAULT_ROLE_COLOR);
 
   protected readonly saving = signal(false);
   protected readonly error = signal<string | null>(null);

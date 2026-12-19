@@ -38,12 +38,17 @@ const STARTUP_CONNECT_TIMEOUT_MS = 4000;
 })
 export class AppComponent {
   private readonly router = inject(Router);
-  private readonly windowService = inject(WindowService);
   private readonly authService = inject(AuthService);
   private readonly socket = inject(WebSocketService);
   private readonly userService = inject(UserService);
   private readonly startup = inject(StartupService);
   private readonly status = inject(StatusService);
+
+  /**
+   * Exposed for the template: the resize class lives on the root element, and
+   * the signal it reads has to be reachable from there.
+   */
+  protected readonly window = inject(WindowService);
 
   /**
    * The native title bar is disabled in `tauri.conf.json`, so the custom one is
@@ -60,14 +65,15 @@ export class AppComponent {
   protected readonly booting = signal(true);
 
   constructor() {
-    // The away detector is app-wide: losing the window or sitting idle must
-    // change presence whether or not a conversation is on screen.
+    // The away detector is app-wide: inactivity and a locked screen must change
+    // presence whether or not a conversation is on screen. Both readings come
+    // from the OS, so they also cover activity in other applications.
     this.status.startIdleDetection();
 
     // Center before the first navigation settles. The auth route would center
     // anyway, but a session restored straight into the chat maximizes, and the
     // window should not sit wherever the OS placed it during that handoff.
-    void this.windowService.applyStartup();
+    void this.window.applyStartup();
 
     const release = () => this.booting.set(false);
     const timeout = setTimeout(release, STARTUP_CONNECT_TIMEOUT_MS);
@@ -78,7 +84,7 @@ export class AppComponent {
         takeUntilDestroyed(),
       )
       .subscribe(event => {
-        void this.windowService.applyRoute(event.urlAfterRedirects);
+        void this.window.applyRoute(event.urlAfterRedirects);
 
         // The socket is app-scoped, not per route, so it is opened once here for
         // a session restored from storage. Logging in opens it too.

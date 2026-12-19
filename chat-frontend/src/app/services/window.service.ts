@@ -2,6 +2,7 @@ import { Injectable, signal } from '@angular/core';
 
 import { isTauri } from '@tauri-apps/api/core';
 import { LogicalSize } from '@tauri-apps/api/dpi';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { UserAttentionType, getCurrentWindow } from '@tauri-apps/api/window';
 
 type WindowSize = { width: number; height: number };
@@ -20,6 +21,17 @@ const MIN_APP_SIZE = { width: 800, height: 600 } satisfies WindowSize;
 
 type SizeMode = 'auth' | 'app';
 
+/** Emitted by the Rust shell between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE`. */
+const RESIZE_START_EVENT = 'talk://resize-start';
+const RESIZE_END_EVENT = 'talk://resize-end';
+
+/**
+ * How long after the last resize event the settled-size work runs. Long enough
+ * that a continuous drag produces none of it, short enough that a snap or a
+ * keyboard resize is corrected before the user notices.
+ */
+const RESIZE_SETTLE_MS = 120;
+
 @Injectable({ providedIn: 'root' })
 export class WindowService {
   // `getCurrentWindow` is only meaningful inside the Tauri shell; in a plain
@@ -30,7 +42,25 @@ export class WindowService {
   /** Drives the restore/maximize icon in the title bar. */
   readonly maximized = signal(false);
 
+  /**
+   * True for exactly as long as the user is dragging a window edge, driven by
+   * the OS rather than by resize events.
+   *
+   * A drag emits one resize per frame, and the chat layout is expensive enough
+   * that repainting it at that rate is what made dragging feel heavy and show
+   * torn frames. `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` bracket the drag itself,
+   * so the app can drop its transitions, shadows and backdrop blur for exactly
+   * that window and restore them the moment the mouse is released — no debounce
+   * guess, and no effect on a programmatic resize.
+   */
+  readonly resizing = signal(false);
+
   readonly isMaximized = this.maximized.asReadonly();
+
+  private unlistenResize: UnlistenFn[] = [];
+  private watchingResize = false;
+  /** Pending coalesced resize-settle, so a burst of events costs one pass. */
+  private settleTimer: ReturnType<typeof setTimeout> | null = null;
 
   async applyRoute(url: string): Promise<void> {
     if (!this.appWindow) {
@@ -127,6 +157,7 @@ export class WindowService {
         await appWindow.unminimize();
       }
 
+      await appWindow.show();
       await appWindow.setFocus();
     });
   }
@@ -197,20 +228,80 @@ export class WindowService {
       }
 
       this.watchResize();
+      this.watchResizeMode();
     });
   }
 
   /**
-   * The OS can resize the window without going through the app's own controls —
-   * Win+Down, dragging the title bar out of maximized, or a snap. `setMinSize`
-   * only constrains future interactive drags; it never corrects a geometry the OS
-   * has already applied, and a restore from maximized lands on the size Windows
-   * remembered before maximizing, which can be the 480x720 auth size and therefore
-   * under the app floor. Every resize is therefore checked and corrected, whatever
-   * triggered it.
+   * Follows the OS drag events, which is what turns the cheap resize mode on and
+   * off. Nothing here polls or debounces: the events are bracketed by the drag
+   * itself, so a slow drag that produces no resize for a moment keeps the mode
+   * on, and a maximize animation never triggers it.
+   */
+  private watchResizeMode(): void {
+    if (!this.appWindow || this.watchingResize) {
+      return;
+    }
+    this.watchingResize = true;
+
+    void listen(RESIZE_START_EVENT, () => this.resizing.set(true))
+      .then(unlisten => this.unlistenResize.push(unlisten))
+      .catch(err => console.error('WindowService: could not watch resize start', err));
+
+    void listen(RESIZE_END_EVENT, () => {
+      this.resizing.set(false);
+      // The floor is enforced once the drag is over rather than on every frame.
+      // Growing the window mid-drag fights the pointer, which is what made a
+      // resize toward the minimum stutter instead of stopping cleanly.
+      void this.settleAfterResize();
+    })
+      .then(unlisten => this.unlistenResize.push(unlisten))
+      .catch(err => console.error('WindowService: could not watch resize end', err));
+  }
+
+  /**
+   * Re-applies the floor and the maximized state once a drag has finished. The
+   * work is deferred to this point on purpose: it is the only moment the window
+   * geometry is stable, so the correction cannot be overwritten by the next
+   * frame of the same drag.
+   */
+  private async settleAfterResize(): Promise<void> {
+    if (!this.appWindow || this.current !== 'app') {
+      return;
+    }
+
+    try {
+      const maximized = await this.appWindow.isMaximized();
+      this.maximized.set(maximized);
+
+      // A maximized window has no floor to enforce, and touching the min size
+      // while maximized un-maximizes it.
+      if (maximized) {
+        return;
+      }
+
+      await this.appWindow.setMinSize(new LogicalSize(MIN_APP_SIZE.width, MIN_APP_SIZE.height));
+      await this.enforceMinFloor();
+    } catch (err) {
+      console.error('WindowService: could not settle the window after a resize', err);
+    }
+  }
+
+  /**
+   * Paths that resize the window without a drag — Win+Down, a snap, restoring
+   * from maximized by dragging the title bar. There is no `WM_ENTERSIZEMOVE` for
+   * those, so this listener covers the maximized state and the floor.
+   *
+   * The handler is coalesced rather than run per event. A drag emits one resize
+   * per frame, and each pass here crosses the IPC boundary three times
+   * (`isMaximized`, `scaleFactor`, `innerSize`) and can call `setSize`, which is
+   * enough to show up as several percent of a core on its own. Since the only
+   * thing this path has to catch is the *settled* size, it waits for the events
+   * to stop instead of chasing each one; during a drag `settleAfterResize` does
+   * the same work once, from the OS event that ends it.
    */
   private watchResize(): void {
-    void this.appWindow!.onResized(async () => {
+    void this.appWindow!.onResized(() => {
       // Before the first route is applied there is no mode to size against and
       // the startup handoff is still settling; enforcing the floor here would
       // grow the window only to have it resized again.
@@ -218,25 +309,50 @@ export class WindowService {
         return;
       }
 
-      const maximized = await this.appWindow!.isMaximized();
+      // A drag is bracketed by its own events, so this path stays out of it
+      // entirely: `settleAfterResize` runs once when the drag ends.
+      if (this.resizing()) {
+        return;
+      }
+
+      if (this.settleTimer !== null) {
+        clearTimeout(this.settleTimer);
+      }
+      this.settleTimer = setTimeout(() => {
+        this.settleTimer = null;
+        void this.applySettledSize();
+      }, RESIZE_SETTLE_MS);
+    });
+  }
+
+  /** The work `watchResize` defers until the OS has stopped resizing. */
+  private async applySettledSize(): Promise<void> {
+    if (!this.appWindow || this.current !== 'app') {
+      return;
+    }
+
+    try {
+      const maximized = await this.appWindow.isMaximized();
       const restored = maximized !== this.maximized();
       this.maximized.set(maximized);
 
       // In auth mode min and max are pinned to one size; touching the min here
       // would unpin the window. A maximized window has no floor to enforce.
-      if (this.current === 'auth' || maximized) {
+      if (maximized) {
         return;
       }
 
-      await this.appWindow!.setMinSize(new LogicalSize(MIN_APP_SIZE.width, MIN_APP_SIZE.height));
+      await this.appWindow.setMinSize(new LogicalSize(MIN_APP_SIZE.width, MIN_APP_SIZE.height));
       await this.enforceMinFloor();
 
       // Re-centering only makes sense when the window came back from maximized;
       // doing it on every resize would fight the user while they drag.
       if (restored) {
-        await this.appWindow!.center();
+        await this.appWindow.center();
       }
-    });
+    } catch (err) {
+      console.error('WindowService: could not settle the window after a resize', err);
+    }
   }
 
   private async applyAuthSize(): Promise<void> {
@@ -325,6 +441,6 @@ export class WindowService {
 
   private isAuthRoute(url: string): boolean {
     const path = url.split('?')[0].split('#')[0];
-    return path === '/' || path === '/login' || path === '/register' || path === '/settings/server';
+    return path === '/' || path === '/login' || path === '/settings/server';
   }
 }

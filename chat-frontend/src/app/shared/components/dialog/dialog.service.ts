@@ -67,7 +67,7 @@ export class ZardDialogService {
     return this.overlay.create(
       new OverlayConfig({
         hasBackdrop: true,
-        backdropClass: ['bg-black/10', 'supports-backdrop-filter:backdrop-blur-xs'],
+        backdropClass: ['bg-black/10'],
         positionStrategy: this.overlay.position().global(),
       }),
     );

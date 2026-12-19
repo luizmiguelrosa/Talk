@@ -25,7 +25,7 @@ import type { RoleAdminDialogData } from './role-admin-dialog.component';
       <div class="flex items-center gap-3">
         <div>
           <h2 class="text-lg font-semibold">Cargos</h2>
-          <p class="text-sm text-muted-foreground">Edite nome e cor dos cargos e ajuste quem pertence a cada um.</p>
+          <p class="text-sm text-muted-foreground">Edite o nome dos cargos e ajuste quem pertence a cada um.</p>
         </div>
 
         <button z-button class="ml-auto" type="button" (click)="openCreate()">Novo cargo</button>
@@ -51,10 +51,10 @@ import type { RoleAdminDialogData } from './role-admin-dialog.component';
               @for (role of roles(); track role.id) {
                 <tr z-table-row>
                   <td z-table-cell class="font-medium">
-                    <span class="flex items-center gap-2">
-                      <span class="size-3 shrink-0 rounded-full" [style.background]="role.color"></span>
-                      <span class="truncate">{{ role.name }}</span>
-                    </span>
+                    <!-- A role is a display label and grants nothing, so it carries
+                         no colour: colour belongs to groups, which are the
+                         permission-bearing entity. -->
+                    <span class="truncate">{{ role.name }}</span>
                   </td>
                   <td z-table-cell>
                     <span class="text-muted-foreground">{{ role.members.length }} membro(s)</span>

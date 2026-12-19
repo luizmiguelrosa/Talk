@@ -19,6 +19,9 @@ Talk is a proof-of-concept internal chat application. The repository contains a 
 - Tauri 2 shell (Rust) with an Angular 22 standalone-component client
 - Native notifications: `tauri-plugin-notification` (Rust) + `@tauri-apps/plugin-notification` (JS)
 - Native save dialog: `tauri-plugin-dialog` + `tauri-plugin-fs` (Rust) with `@tauri-apps/plugin-dialog` + `@tauri-apps/plugin-fs` (JS)
+- Self-updating: `tauri-plugin-updater` + `tauri-plugin-process` (Rust) with `@tauri-apps/plugin-updater` + `@tauri-apps/plugin-process` (JS), fed by a GitHub release
+- Run at login: `tauri-plugin-autostart` (Rust) with `@tauri-apps/plugin-autostart` (JS)
+- Tray icon and native menu: `tauri`'s `tray-icon` feature
 - UI kit: zard/ui components installed as source under `src/app/shared/components`
 - Styling: Tailwind CSS v4 (tokens in `src/styles.css`), `tailwind-merge`/`clsx` via the shared `mergeClasses` helper
 - Icons: `@ng-icons/core` with the `lucide` family
@@ -32,11 +35,14 @@ The Go module is `chat-backend`. The workspace at the repository root includes `
 
 ```text
 Talk/
+├── .github/
+│   └── workflows/
+│       └── release.yml       # Builds + signs the Windows bundles and publishes latest.json
 ├── docs/
 │   └── PRIME-NG.md         # PrimeNG documentation
 ├── README.md                 # Product description, architecture, API, and setup notes
 ├── LICENSE                   # GNU Affero General Public License v3.0 (AGPL-3.0)
-├── RELEASE_NOTES_v1.2.0.md   # GitHub release notes for the v1.2.0 milestone
+├── RELEASE_NOTES_v1.4.0.md   # GitHub release notes for the v1.4.0 milestone
 ├── AGENTS.MD                 # This file
 ├── go.work                   # Go workspace; uses ./chat-backend
 ├── chat-backend/
@@ -105,7 +111,7 @@ Talk/
     ├── src/
     │   ├── main.ts                 # Bootstraps the app and drops the pre-bootstrap splash
     │   ├── index.html              # Host page; carries the inline startup splash
-    │   ├── styles.css        # Tailwind v4 tokens, base rules, typing-dot keyframes
+    │   ├── styles.css        # Tailwind v4 tokens, resize mode, bubble tail, typing-dot keyframes
     │   ├── assets/
     │   │   └── talk-icon.png   # Title-bar icon (copied from src-tauri/icons)
     │   ├── environments/
@@ -145,6 +151,7 @@ Talk/
     │       │   ├── api.service.ts      # Thin HTTP wrapper over the resolved backend address
     │       │   ├── api-config.service.ts # Backend address resolution and persistence
     │       │   ├── auth.service.ts      # Login calls and session storage
+    │       │   ├── autostart.service.ts # OS startup entry, taskbar/tray mode, tray menu events
     │       │   ├── conversation.service.ts # Signed-in user's DM directory
     │       │   ├── external-link.service.ts # Confirms and opens external links in the default browser
     │       │   ├── file.service.ts      # Room-file and profile-photo uploads
@@ -153,24 +160,28 @@ Talk/
     │       │   ├── notification.service.ts # Native notifications, unread counts, per-room mute
     │       │   ├── permission.service.ts # Cached general permissions for the signed-in user
     │       │   ├── room-navigation.service.ts # Last public room visited, for the sidebar's "Início" entry
+    │       │   ├── room-list-state.service.ts # Whether the public room list is folded away beside the conversation
     │       │   ├── room.service.ts      # Room and history endpoints
     │       │   ├── startup.service.ts   # Per-user startup preference and last-route restore
-    │       │   ├── status.service.ts    # Own availability (online/away/dnd), persisted
+    │       │   ├── status.service.ts    # Own availability, driven by the OS idle clock and session lock
     │       │   ├── theme.service.ts     # Dark-mode state, persistence, and OS-preference following
+    │       │   ├── update.service.ts    # Startup/hourly/manual update checks, download progress, install
     │       │   ├── user.service.ts      # User directory and presence
     │       │   ├── websocket.service.ts # App-scoped chat socket
-    │       │   └── window.service.ts    # Per-route window sizing, window controls, native attention
+    │       │   └── window.service.ts    # Per-route window sizing, window controls, resize mode, native attention
     │       ├── shared/                  # zard/ui components (incl. avatar, badge, button, card, checkbox, dialog, field, input, select, switch, sidebar, table) and shared utilities (incl. `utils/linkify.ts`, `utils/mentions.ts`, `utils/validation.ts`)
     │       └── types/                   # Ambient DTO interfaces (incl. `mention.type.ts`)
     └── src-tauri/
         ├── Cargo.toml
         ├── build.rs              # `tauri_build::build()` plus the icon rerun hint
-        ├── tauri.conf.json       # Window geometry, `decorations: false`, bundle config
+        ├── tauri.conf.json       # Window geometry, `decorations: false`, bundle config, updater feed
         ├── icons/                # Generated app/bundle icons; source is `Talk logo.png`
         ├── capabilities/
         │   └── default.json      # Window/capability permissions for the main window
         └── src/
-            └── lib.rs            # Tauri commands (`greet`, `get_api_url`), plugins (opener, notification, dialog, fs), and `run`
+            ├── lib.rs            # Commands (`greet`, `get_api_url`, `hide_to_tray`, `set_tray_mode`), plugins, `run`
+            ├── platform.rs       # OS idle clock, session lock/unlock and window-drag events via a window subclass
+            └── tray.rs           # Tray icon and its right-click menu (Abrir / Status / Desconectar / Fechar)
 ```
 
 ## Architecture and request flow
@@ -282,11 +293,20 @@ Clicking a message author's avatar or name (or the DM header name) opens `UserIn
 
 The composer is one row that spans the room's full width: the attach button, the field, and the send button sit as flex siblings, with the field as the only flexible child. The field owns the popovers above it (the mention list), so they anchor to the field's own box; the buttons are plain siblings rather than absolutely positioned over the textarea, which is what keeps them from overlapping the text as it grows. Enter sends and Shift+Enter breaks the line; the hidden `#picker` file input is declared once in the row and hidden with the `hidden` attribute, so a change event can still be dispatched on it.
 
+The composer also takes focus when the user starts typing without clicking it first. A chat window is a place people begin typing in, and a keystroke that goes nowhere is lost input, so `MessageInputComponent` listens on `document` in the **capture** phase and focuses its field when the keystroke would otherwise be thrown away. The guard is deliberately narrow, because only two things must keep their own keystrokes: an open dialog (`.cdk-overlay-container`, a form the user chose to fill) and the conversation search (`#sidebar-dm-search`, the one text field on the same screen, which would otherwise be unusable). Everything else yields — a button, a link or the page body would have swallowed the letter. `isTypableKey` requires a single-character `key` and no Ctrl/Alt/Meta. Focusing in the capture phase, before the default action, is what lets the same keystroke land in the field instead of vanishing.
+
+Opening a room puts the caret in the composer too — `ChatRoomComponent` has an effect keyed on `roomId` and `canSend` that calls `composer.focusField()` in `afterNextRender`. `canSend` is part of the dependency list on purpose: for a public room it is unknown until the room list lands, and without it the focus was skipped because the composer momentarily looked read-only. **The attempt is retried**, up to `FOCUS_RETRY_LIMIT` times `FOCUS_RETRY_MS` apart, because `viewChild` resolves only after the view that owns it is built: on a room change the outlet tears the room down and rebuilds it, so a single `afterNextRender` fires while `composer()` is still `undefined` and the focus was silently skipped for good. `focusField()` also declines a detached textarea (`isConnected`), since focusing one leaves the document with no active element. The callback finally declines to steal focus when another text field already holds it, so a navigation landing mid-typing in the sidebar search does not yank the caret away.
+
+The public room list is a `--composer-bar` panel beside the conversation. Below 1100px it can be folded away — the hide button sits next to the "Início" label and only appears while a room is open, because with nothing selected the list *is* the screen. Once hidden, the *show* button appears in the **chat header, immediately left of the room title** (`‹ # geral`), which is the position the list occupied and therefore the one the user looks at. `RoomListStateService` holds that state: the request and the narrow-width condition live in one place because two components drive it across two router outlets, and the header renders the reverse control. Growing the window past the breakpoint always restores the list and clears the request, so a hidden list is never left behind a reason the user cannot see. Leaving the room restores it too. The show button is not rendered for a DM, which has no list to reopen.
+
 ## Idle detection and presence
 
-`StatusService` keeps two layers apart: `current` is the user's chosen status (persisted under `talk_status`), and `status` is the computed value peers see. `startIdleDetection()` is called from `AppComponent` and marks the user away on three independent signals: a hidden document (`visibilitychange`, which is what a locked screen reports on this platform), window blur, or **two minutes** without mouse/keyboard/wheel/touch activity. Any of them ending clears it again — `focus` restores activity, and so does the first input event. Do Not Disturb is a sticky override and is never replaced, in either direction. The socket announcement effect watches the computed status, so an idle transition and the reconnect snapshot both reach peers.
+`StatusService` keeps two layers apart: `current` is the user's chosen status (persisted under `talk_status`), and `status` is the computed value peers see. **Both away signals come from the OS, not from this window**, because item 1 asked for inactivity across the whole computer:
 
-Window blur is only treated as away while the window is **not minimized**. A minimized window is still reported as visible to the webview (`backgroundThrottling: disabled`), so the hidden-document branch never fires for it; the blur handler asks `getCurrentWindow().isMinimized()` and skips the transition there, because putting the app away is not the same statement as glancing at another window. Outside the Tauri shell there is no window API to ask, so a browser tab relies on the idle clock alone.
+- `GetLastInputInfo` through the `get_idle_seconds` Tauri command. It reports the time since the last keyboard or mouse input *anywhere on the machine*, so a user working in another application still reads as online. The webview's own `keydown`/`mousemove` listeners were the previous approach and only fired while the app had focus, which is exactly the bug this replaced. Polled every 15s; five minutes without input marks away.
+- `WTSRegisterSessionNotification` + `WM_WTSSESSION_CHANGE`, surfaced as the `talk://session-lock` event. A locked screen marks away immediately and unlocking clears it. This is its own signal rather than an inferred one: a minimized window also reports `document.hidden`, and putting the app away is not the same statement as leaving the desk.
+
+Do Not Disturb is a sticky override and is never replaced, in either direction. The socket announcement effect watches the computed status, so an idle transition and the reconnect snapshot both reach peers. A browser tab (`npm start`, no Tauri IPC) falls back to the old in-window activity clock, since there is no OS reading to ask for. Window blur is deliberately **not** a signal: every other window makes this one blur, so it reported the user as absent while they were still working.
 
 ## Administration and permissions
 
@@ -386,7 +406,7 @@ Addresses are normalized by `ApiConfigService.normalize`: a missing scheme becom
 
 Native window decorations are disabled (`decorations: false` in `tauri.conf.json`), so `TitleBarComponent` supplies the drag region and the minimize/maximize/close buttons. It is rendered only when `isTauri()` is true, so browser development is not left with dead window chrome. `WindowService.requestAttention()` and `WindowService.focus()` are the two window commands that are not about geometry: the first flashes the taskbar button for an incoming message, the second restores and focuses the window when the user clicks a native notification. Both are called by `NotificationService`. `requestAttention` skips a focused, visible window but always fires for a minimized one. `backgroundThrottling` is set to `disabled` in `tauri.conf.json` so the webview keeps processing socket messages while minimized — with the default policy the message could be delayed enough that the blink never appeared. `dragDropEnabled` is set to `false` for the opposite reason: Tauri otherwise installs its own drag-drop handler over WebView2's, so the composer never receives an HTML5 `dragover`/`drop` and dropping a file does nothing. Disabling it restores the webview's own handling, which is also why `main.ts` suppresses the default window-wide — without that, a file dropped outside the composer would make the webview navigate to it. The notification plugin is registered in `src-tauri/src/lib.rs` and gated by `notification:default`; `sendNative` guards on `isTauri()` so a browser tab, which has no OS notification channel, is unaffected. `WindowService` pins the auth routes (`/login`, `/settings/server`) to 480x720 and maximizes the app routes. Pinning is done with `setMinSize`/`setMaxSize` to the same value rather than `resizable: false` alone: `resizable: false` only disables dragging the edge, leaving the OS free to restore whatever geometry it had before — which is why the window came back at its maximized size after leaving the chat. The constraints must be lifted (`setMinSize(null)`) before maximizing, or the maximize call is clamped. Leaving a maximized window also needs `unmaximize` to settle before resizing, since Windows applies the restore asynchronously.
 
-Windows open centered. `center: true` in `tauri.conf.json` covers creation, and `WindowService.applyStartup()` covers the startup handoff — a session restored straight into the chat maximizes, and the window should not sit wherever the OS placed it before that landed. `applyStartup()` only centers; it deliberately does not set the app floor, because the window is still at the 480x720 auth size at that point and raising the floor to 800x600 would grow it, only for `applyRoute` to resize it again — a visible jump on every launch. `applyAppSize()` likewise maximizes before setting the floor, so the min size cannot grow the window on the way up. `watchResize()` ignores resize events until the first route has set a mode, since there is nothing to size against during the startup handoff. The maximize button (`toggleMaximize`) re-applies the floor on every click, whether maximizing or restoring, so a restore cannot land under it. It is only ever applied while the window is restored — before maximizing, or after restoring — because tao's `set_min_inner_size` re-applies the window's current inner size through `set_inner_size`, which clears the maximized flag and `SetWindowPos`es the window to that size: calling `setMinSize` while maximized drops the window back to a full-size, non-maximized state. Restoring from maximized re-centers too, since a normal-sized window that lands on remembered geometry can be off-screen. The OS can also resize the window without going through `toggleMaximize` — `Win+Down`, dragging the title bar out of maximized, or a snap — so `WindowService.watchResize()` listens for the resize event and re-applies the constraints on every resize, not only when the maximized state flips. Acting only on a state change missed the paths where the resize lands while `isMaximized()` still reads true, or where the window is resized without that flag changing at all. Windows restores the geometry it remembered before maximizing, which can be the 480x720 auth size and therefore under the 800x600 app floor; `setMinSize` only constrains future interactive drags and never corrects the geometry the OS just applied, so `enforceMinFloor()` reads the current size and grows the window back to the floor on every resize. Re-centering stays on the restore path alone, since centering on every resize would fight the user while they drag. Every window command used needs a matching entry in `src-tauri/capabilities/default.json`; Tauri denies undeclared commands at runtime rather than failing the build.
+Windows open centered. `center: true` in `tauri.conf.json` covers creation, and `WindowService.applyStartup()` covers the startup handoff — a session restored straight into the chat maximizes, and the window should not sit wherever the OS placed it before that landed. `applyStartup()` only centers; it deliberately does not set the app floor, because the window is still at the 480x720 auth size at that point and raising the floor to 800x600 would grow it, only for `applyRoute` to resize it again — a visible jump on every launch. `applyAppSize()` likewise maximizes before setting the floor, so the min size cannot grow the window on the way up. `watchResize()` ignores resize events until the first route has set a mode, since there is nothing to size against during the startup handoff. The floor and the resize mode are covered in [Window resizing](#window-resizing). Restoring from maximized re-centers too, since a normal-sized window that lands on remembered geometry can be off-screen. Every window command used needs a matching entry in `src-tauri/capabilities/default.json`; Tauri denies undeclared commands at runtime rather than failing the build.
 
 Startup shows a splash in two layers. `index.html` carries an inline `.boot-splash` inside `<app-root>`, painted before Angular bootstraps and removed by `main.ts` once `bootstrapApplication` resolves — without it the window shows a blank frame while the address is resolved. `StartupLoadingComponent` then covers the first WebSocket handshake for a restored session, released when `WebSocketService.connected()` turns true or after a 4s timeout, so a backend that never answers cannot hold the window behind a spinner. The chat view shows a bubble-shaped `z-skeleton` while a room's history is fetched.
 
@@ -394,11 +414,51 @@ The chat history pins itself to the latest message with a `ResizeObserver` on th
 
 The root layout lives in `app.component.css`, not in a `host` class. Angular rewrites `:host` to the `_nghost-*` attribute selector, giving it the same specificity as a utility class, so a `flex` host class loses on source order — and because the routed outlet relies on `flex-1`, a non-flex parent silently collapses the app to content height instead of failing visibly.
 
+## Window resizing
+
+Two separate concerns live here, and keeping them apart is what makes resizing feel native.
+
+**The cheap resize mode.** `platform.rs` subclasses the window and forwards `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` as `talk://resize-start` and `talk://resize-end`. `WindowService.resizing` follows those, and `AppComponent` puts the `is-resizing` class on the root element. `styles.css` then kills every transition and pauses every animation (`transition: none !important`, `animation-play-state: paused`), drops the card shadow and any backdrop blur through the `is-resizing-static` class, and sets `contain: layout paint` on the root. That last rule is what keeps the *layout* cost down: without it every descendant's layout is recomputed against a changing containing block, which is enough to keep the CPU busy for the whole drag even with nothing animating. `size` is deliberately **not** in the `contain` list, because the root has to follow the window. The events bracket a real drag, so a programmatic resize, a maximize animation or a snap never enters the mode and nothing has to debounce a guess about when the drag ended.
+
+**The resize listener is coalesced.** `watchResize()` does not do its work per event: each pass crosses the IPC boundary three times (`isMaximized`, `scaleFactor`, `innerSize`) and can call `setSize`, which on its own accounted for several percent of a core. Because the only thing that path has to catch is the *settled* size, it waits `RESIZE_SETTLE_MS` (120ms) after the last event and then runs once. During a drag it stays out entirely — `settleAfterResize` does the same work from the OS event that ends it.
+
+**The floor.** `MIN_APP_SIZE` is 800x600. `setMinSize` only constrains future interactive drags; it never corrects a geometry the OS already applied, and a restore from maximized lands on whatever Windows remembered — which can be the 480x720 auth size. So `enforceMinFloor()` reads the current inner size and grows the window back. It is called from `toggleMaximize`, from `applySettledSize` (the coalesced listener above), and from `settleAfterResize`, which runs on `WM_EXITSIZEMOVE` — the only moment the geometry is stable, so the correction cannot be overwritten by the next frame of the same drag. `watchResize` returns early while `resizing()` is true, or the floor would be applied twice per drag.
+
+`setMinSize` is never called while the window is maximized: tao's `set_min_inner_size` re-applies the window's current inner size through `set_inner_size`, which clears the maximized flag and `SetWindowPos`es the window to that size — calling it while maximized drops the window back to a full-size, non-maximized state. That is why the floor is only applied on the restored paths.
+
+Internal components respond to the space they are given rather than to the window: the room list, sidebar and conversation pane are all flex children with `min-w-0`, the sidebar rail narrows through `clamp(11rem, 22vw, 15rem)`, and the room list folds away on demand below 1100px. The sidebar's ceiling is `15rem` so that on a large window it matches the room list's `lg:w-60` exactly, and the two side panels read as a matched pair instead of one being a step wider than the other.
+
+## Updates
+
+The release feed is a GitHub release: `.github/workflows/release.yml` builds and signs the Windows bundles on a `v*` tag and publishes `latest.json` beside them through `tauri-action`'s `includeUpdaterJson`. `tauri.conf.json` points `plugins.updater.endpoints` at `https://github.com/luizmiguelrosa/Calling/releases/latest/download/latest.json`, and `pubkey` holds the public half of the signing key. **The private key must never be committed** — it is gitignored as `src-tauri/.updater-key` and read from the `TAURI_SIGNING_PRIVATE_KEY` secret in CI; the workflow fails early when the secret is missing rather than publishing an artifact the app would refuse to install.
+
+`UpdateService` owns *when* to look and *what to say*; the Rust plugin owns the download, the signature check and the install:
+
+- At startup it checks once with `install: true`, so a waiting build is installed before the app is used — the startup half of item 3.
+- Every hour it checks again with `install: false`, which only records that a version exists.
+- The settings screen's "Verificar atualizações" checks on demand, and runs even with automatic updates switched off; only the hourly timer consults the preference.
+
+A found update is announced in the header as a button that opens the settings screen on its `updates` category (one click, not "open settings, then find the screen"). The download itself is started from there, unless the startup pass already installed it. Progress is reported per downloaded chunk against the total, with an indeterminate bar when the total size is unknown — a full-width bar that never moves would read as stalled. When the install finishes, "Reiniciar agora" relaunches through `tauri-plugin-process`, because the updater deliberately does not relaunch on its own.
+
+`updateSettings` in the registry adds an `updates` control type, so the settings dialog narrows on `render` like every other control. The switch writes `talk_auto_updates`; absent means on, since a client that never updates is the worse default. An unreachable feed sets `error` but leaves the app usable and does not raise the phase above `idle`, so a startup behind a blocked network shows no failure.
+
+## Autostart and the tray
+
+`tauri-plugin-autostart` owns the OS startup entry (the `Run` key on Windows, a LaunchAgent on macOS). `AutostartService` keeps two pieces of state apart: whether the app is registered to start with the OS is **read back from the platform** on every launch, so the switch reflects a change made outside the app, while the taskbar-or-hidden-icons choice belongs to this app alone and is persisted under `talk_autostart_mode`. A failed write re-reads the platform state instead of leaving the switch claiming a change that did not happen.
+
+The mode is a window property, not an autostart one: `set_tray_mode` calls `set_skip_taskbar`, and it is applied to the live window when the setting changes, so switching takes effect without a restart.
+
+`tray.rs` builds the tray icon and its menu — Abrir, a Status submenu (Online / Ausente / Não perturbe), Desconectar, and Fechar. A left click on the icon opens the window; the menu is on the right button. The menu emits `talk://tray-status` and `talk://tray-disconnect` rather than acting itself, because the status and the session live in the webview; `AutostartService` listens and applies them to `StatusService` and the socket. **Desconectar also navigates to `/login`**, which `AuthService.logout()` deliberately does not do — navigation stays with the caller there, and the tray path is a caller with no view to fall back on. Without that navigation a disconnect from the tray would leave the chat on screen with the session already gone, which is an unusable window. The disconnect teardown is duplicated in the service rather than delegated to the header, because the tray can be reached with no view mounted. `CloseRequested` is prevented and the window hidden whenever the tray exists, so closing to the hidden-icons area does not lose the app.
+
 ## Theming and settings
 
 Dark mode is a `dark` class on `document.documentElement`; `styles.css` already defines a full `.dark` token set, so toggling the class repaints the app with no per-component state. `ThemeService.init()` runs as an app initializer to avoid a light-mode flash on first paint. It persists an explicit choice in `localStorage` under `talk_theme`, and only falls back to `prefers-color-scheme` — with a live listener — while nothing has been chosen.
 
 Chat bubbles use dedicated tokens rather than the generic surface ones: both speakers' bubbles share the received bubble's surface, so a conversation reads as one thread, and the signed-in user's bubble (`--bubble-own`) differs only by a stronger trace of the icon hue rather than switching to the heavier accent. The received bubble needs its own token because the generic `--secondary`/`--muted` surfaces sit too close to the app background to read as a distinct bubble. In light mode `--bubble-received` is a step lighter than the card behind it so the bubble still separates.
+
+**Only the first message of a run is marked, by squaring one corner.** `.bubble-run-start-own` / `.bubble-run-start-received` set `border-top-right-radius: 0` / `border-top-left-radius: 0` — the corner on the speaker's side of the top edge, which is where a speech tail would have attached. The run opens on the square corner and every continuation keeps the full rounded rectangle, so a burst reads as one speech rather than a row of separate balloons. **No tail is drawn.** Three attempts at a protruding tail were each wrong in a way worth recording: a `mask-image` wedge needs the box, mask and background to line up exactly and produces a square blob otherwise; a rotated square puts its corners at angles that do not match the bubble's radius, so the join shows a notch and the tip points down instead of sideways; and a bordered triangle — correct in principle — still needs a 1px nudge under the bubble's own border to hide its seam, which is fragile across the bordered received bubble and the borderless own one. A squared corner says the same thing with no extra element and nothing to align. `messageRows` sets `continuation` from same author plus within `GROUP_GAP_MS`, and **a reply never counts as a continuation** — it carries a quote block, so it opens its own bubble and takes the square corner.
+
+`--composer-bar` is the shared surface for the composer and the public room list. Leaving the list on the card surface made the two sides of the same screen look like different materials in light mode, and the old `bg-background/60` on the composer made the bar change colour with whatever sat behind it.
 
 Light-mode contrast is tuned against measured targets rather than by eye, and the targets are what dark mode already achieves. Dark mode's surfaces are stepped by about 0.05 of lightness (background 0.16 → card 0.21 → muted 0.27), while light mode's used to cluster at 0.005 (background 1.0 → muted 0.965), which is why panels, cards and inset chips all read as one flat white and the theme looked washed out. Light mode now steps by the same amount — canvas 0.955, muted/card 0.93, accent 0.912, received bubble 0.895, own bubble 0.845 — so every panel separates the way it does in dark mode. `--muted-foreground` sits at `oklch(0.45 …)`, which measures 6.05:1 on the card and 7.42:1 on the background, matching dark mode's secondary text (6.89:1) instead of sitting under the 4.5:1 body text needs. `--border`/`--input`/`--sidebar-border` are `oklch(0.83 …)`: dark mode paints its border as white at 10%, which composites to roughly 1.33:1 against the card, and the light border now clears that (1.37:1 on the card, 1.48:1 on the canvas). The own-versus-received bubble step is deliberately preserved at 0.05, since that is what tells the two speakers apart.
 
@@ -406,13 +466,21 @@ The palette is derived from the app icon rather than picked independently. The g
 
 Presence and status dots also have their own tokens: `--online` (green), `--away` (amber), and the existing `--destructive` (red) for Do Not Disturb. The neutral scale has no hue to borrow for a presence dot, so each state is a token rather than a literal in every template.
 
-Settings are a tree of categories → groups → settings declared in `settings-registry.ts`, and `SettingsDialogComponent` renders that tree generically: adding a setting is a data change, not a template change. A setting declares its `render` — `switch` for an on/off toggle, `choice` for a fixed set of values shown as a radio group — and the dialog narrows on that discriminant, so a new control type is a template branch plus a registry entry. Category icons are registered in the dialog's `provideIcons`, since an unregistered name renders nothing. The registry is built through an `Injector` because the module is evaluated at import time, outside any injection context, so `ThemeService` and `StartupService` can only be resolved when a control is read or written.
+Scrollbars are themed rather than left to the OS. The system bar on Windows is a flat grey that reads as a piece of the OS dropped into the app and is nearly invisible on the light palette, so `styles.css` derives the thumb from `--primary` at 45% (`color-mix`), darkening to 70% on hover, with a 2px transparent inner ring so a thin bar reads as a handle instead of a filled slot. **Both** `scrollbar-width`/`scrollbar-color` and the `::-webkit-scrollbar` block are declared: the standard properties cover Firefox and recent Chromium, and the WebKit block is what WebView2 — the engine the desktop shell actually renders through — reads. There is only one scrollbar definition; an older block setting the thumb to `--muted-foreground` sat after it and silently overrode it, which is why the light theme kept a grey bar.
+
+**Colour belongs to groups, not roles.** A group carries a colour that its chip and its `@name` mention both use; a display role grants nothing and renders as muted text. Both profile dialogs (`UserInfoDialogComponent`, `MentionDialogComponent`) follow the same shape: name with the username beside it on one line, the role beneath at the username's size, the presence under the role, then only the group chips. Repeating the role as a table row described the same person twice. The profile's avatar is sized to the details block (`size-14`, through the avatar's own `zClass` input rather than a `[class]` binding, which would replace its host class). The **admin panel** follows the same rule: the roles table, the role dialog (which no longer offers a colour picker), the user table's role badge, the user form's role select and the member rows in both dialogs all show the role as plain or muted text, with no colour dot or chip. The backend still stores a role `color` column and the DTO requires it, so the value is carried silently — an edit keeps the existing colour and a create uses a default — rather than migrated away.
+
+Settings are a tree of categories → groups → settings declared in `settings-registry.ts`, and `SettingsDialogComponent` renders that tree generically: adding a setting is a data change, not a template change. A setting declares its `render` — `switch` for an on/off toggle, `choice` for a fixed set of values shown as a radio group, `cache` for the usage bar, `file` for the upload picker, `updates` for the upgrade status — and the dialog narrows on that discriminant, so a new control type is a template branch plus a registry entry. A setting may also declare `enabled`, returning whether the control accepts input plus the reason when it does not: the start-up placement option is disabled with an explanation while autostart is off, rather than hidden, because hiding it would make the screen change shape when a switch is flipped and would remove the answer to "where would it open?" at the moment the user turned the feature off. The dialog reads `AutostartService.enabled()` in its own template, so flipping the switch re-renders the sibling control. Category icons are registered in the dialog's `provideIcons`, since an unregistered name renders nothing. The registry is built through an `Injector` because the module is evaluated at import time, outside any injection context, so `ThemeService`, `StartupService`, `AutostartService` and `UpdateService` can only be resolved when a control is read or written.
 
 The dialog's search filters the tree rather than a flat list: a category stays visible when its own label matches *or* when any nested setting matches, and the selection jumps to the first surviving category. Searching for a term that only appears on a nested setting would otherwise hide the one category that owns it.
 
+The pane shows the settings themselves and nothing above them: the category title and the group headings were removed because the left rail already says which category is selected and an unbroken list is what the pane is for. The dialog is sized against the viewport (`h-[min(34rem,calc(100dvh-6rem))]` and a `min(56rem, calc(100dvw - 2rem))` width), so a small window clamps it instead of pushing its options past the frame. The shared dialog backdrop is a 10% black wash and **no blur**: a blurred backdrop veils the whole app behind a modal that only covers part of the screen, and the settings pane is meant to be read against the conversation behind it.
+
 ## Startup preferences
 
-The "Inicialização" settings category holds one setting, "Ao iniciar", with two values: restore the last opened conversation ("Abrir a última janela") or always open the home screen ("Abrir na tela inicial"). `StartupService` owns both the choice and the last route, keyed by user id (`talk_startup_mode_<userId>` and `talk_last_route_<userId>`), because the client keeps one `localStorage` per origin and two accounts on the same machine would otherwise overwrite each other's choice.
+The "Inicialização" settings category holds two groups. "Comportamento ao iniciar" carries "Ao iniciar", with two values: restore the last opened conversation ("Abrir a última janela") or always open the home screen ("Abrir na tela inicial"). `StartupService` owns both the choice and the last route, keyed by user id (`talk_startup_mode_<userId>` and `talk_last_route_<userId>`), because the client keeps one `localStorage` per origin and two accounts on the same machine would otherwise overwrite each other's choice.
+
+"Com o sistema" carries the autostart switch and the taskbar-or-hidden-icons choice, both owned by `AutostartService`; see [Autostart and the tray](#autostart-and-the-tray).
 
 `AppComponent` records the last route on every `NavigationEnd` while authenticated; only `/chat` URLs are kept, so the auth and server-address screens can never be restored. The stored route may be a public room (`/chat/rooms/:id`), a DM (`/chat/room/:id`), or the home list (`/chat/rooms`).
 
@@ -501,7 +569,13 @@ npm run tauri build
 
 # Type-check the Rust side
 cd src-tauri && cargo check
+
+# Generate the updater signing keypair (once per machine; the private half is
+# gitignored and the public half goes into tauri.conf.json)
+npm run tauri signer generate -- -w src-tauri/.updater-key
 ```
+
+A release is published by pushing a `v*` tag: `.github/workflows/release.yml` builds and signs both bundles and publishes `latest.json` beside them, which is the file the in-app updater reads. The workflow needs two repository secrets — `TAURI_SIGNING_PRIVATE_KEY` (the contents of `src-tauri/.updater-key`) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — and fails before building when the key is missing, because an unsigned release is one the app would download and then refuse to install.
 
 Tauri v2 has no config option for the bundle file name, so release artifacts are renamed after bundling to the project's convention, `Talk_v<version>_<arch>`. `scripts/rename-bundle.mjs` reads `productName` and `version` from `tauri.conf.json` and rewrites the names in `src-tauri/target/release/bundle`; it is wired as the `posttauri` npm script, so any `npm run tauri build` invocation applies it automatically. The script is idempotent and a no-op when no matching artifacts exist (for example after `tauri dev`).
 
@@ -568,6 +642,7 @@ The current upgrader accepts every origin (`CheckOrigin` returns true), and CORS
 - The server-address connection probe uses raw `fetch` rather than `HttpClient`. Any HTTP status counts as reachable — a 401 from `/users/online` still proves a server is there — but routing it through `HttpClient` would let that 401 reach `authInterceptor` and sign the user out over a connectivity check.
 - Message text is linkified in the client (`shared/utils/linkify.ts`) and rendered as anchors. Clicking one does not navigate the webview: `ExternalLinkService` shows a confirmation dialog and only then opens the URL in the OS default browser, so a hostile link cannot drive the app window. Mentions (`shared/utils/mentions.ts`) are rendered as chips and never as HTML either — the content stays plain text, and a mention click opens a dialog rather than navigating.
 - CORS and WebSocket origin checks are permissive.
+- The updater trusts a signed release, not the network: every artifact carries a minisign signature produced with the private key in `src-tauri/.updater-key` (gitignored, supplied to CI as `TAURI_SIGNING_PRIVATE_KEY`), and the app compares it against the public half baked into `tauri.conf.json`. A release published without that signature is one the app downloads and then refuses to install, which is why the workflow fails before building when the secret is missing. The private key itself is a deployment secret and must never be committed.
 - The client validates credentials against the backend's own constraints rather than duplicating them as its own source of truth; the constants in `shared/utils/validation.ts` (username 3–32, name 2–64, email shape/254, password 8–72) mirror the Go DTO tags and must be changed together with them. The admin user form and the change-password dialog evaluate those rules on input/blur and again on submit, so an invalid email or password is rejected before any request is sent.
 - The frontend has no tests configured.
 
@@ -602,4 +677,5 @@ Before completing a change:
 6. Review and update `AGENTS.MD` for every project modification; keep its structure, behavior, commands, and constraints accurate.
 7. Update `README.md` or other user-facing documentation when API, setup, or product behavior changes.
 8. Run targeted tests, then `go test ./...` and/or `go build ./...` when practical. For client changes, run `npx ng build` and `cargo check` in `chat-frontend`.
-9. Report any unavailable tooling, database dependency, or pre-existing failures accurately.
+9. When touching `src-tauri`, re-check `capabilities/default.json`: Tauri denies undeclared commands at runtime rather than failing the build, so a missing permission shows up as a silently ignored call. A plugin added to `Cargo.toml` and `lib.rs` also needs its JS counterpart in `package.json` and its permission prefix here.
+10. Report any unavailable tooling, database dependency, or pre-existing failures accurately.

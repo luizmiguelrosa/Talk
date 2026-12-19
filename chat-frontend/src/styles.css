@@ -40,6 +40,11 @@
      one thread, and differ only by a stronger trace of the icon hue — enough to
      tell the two speakers apart without a second, heavier colour. */
   --bubble-own: oklch(0.845 0.038 248);
+  /* The composer bar and the public room list share one surface. In light mode a
+     panel that is a step lighter than `muted` reads as the inset strip the
+     composer is, and using the same token for the room list is what stops the
+     two from looking like different pieces of furniture. */
+  --composer-bar: oklch(0.965 0.01 248);
   /* A mention chip is drawn inside a bubble, and the two bubble colours are the
      icon blue (own) and a near-white tint (received) in light mode. A filled chip
      is the only treatment that reads on both, so the mention carries its own pair
@@ -98,6 +103,9 @@
   --canvas: oklch(0.16 0.012 255);
   --bubble-received: oklch(0.34 0.02 255);
   --bubble-own: oklch(0.39 0.035 253);
+  /* Dark mode already steps every surface by ~0.05, so the composer bar only has
+     to sit slightly above the content card to read as an inset strip. */
+  --composer-bar: oklch(0.235 0.016 255);
   --mention: oklch(0.9524 0.0196 245.64);
   --mention-foreground: oklch(0.3435 0.1257 257.73);
   --popover: oklch(0.21 0.014 255);
@@ -144,6 +152,7 @@
   --color-away: var(--away);
   --color-bubble-received: var(--bubble-received);
   --color-bubble-own: var(--bubble-own);
+  --color-composer-bar: var(--composer-bar);
   --color-mention: var(--mention);
   --color-mention-foreground: var(--mention-foreground);
   --color-popover: var(--popover);
@@ -227,6 +236,53 @@
     -moz-appearance: textfield;
     appearance: textfield; /* Added for general compatibility */
   }
+
+  /* Themed scrollbars.
+
+     The default on Windows is the flat grey system bar, which reads as a piece of
+     the OS dropped into the app and is close to invisible against the light-mode
+     palette (a near-white track, a mid-grey thumb, both on a near-white card).
+     Deriving it from `--primary` keeps it a muted part of the theme instead: the
+     thumb carries a trace of the app's hue and picks up weight on hover.
+
+     `scrollbar-color` and `scrollbar-width` are the standard properties and are
+     what Firefox and recent Chromium read; the `::-webkit-scrollbar` block covers
+     WebView2, which is what the desktop shell actually renders through. Declaring
+     both is deliberate rather than redundant — without the WebKit block the
+     packaged app would keep the system bar. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--primary) 45%, transparent) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 0.6rem;
+    height: 0.6rem;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    /* A trace of the primary hue rather than the full accent: a solid primary bar
+       competes with the content it is scrolling, and at 45% it sits a step above
+       the surface without becoming the loudest thing on screen. */
+    border-radius: 9999px;
+    background-color: color-mix(in oklch, var(--primary) 45%, transparent);
+    /* An inner transparent ring insets the thumb from the track edges, which is
+       what makes a thin bar read as a handle rather than a filled slot. */
+    background-clip: content-box;
+    border: 2px solid transparent;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklch, var(--primary) 70%, transparent);
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
 }
 
 
@@ -247,6 +303,45 @@
   }
 }
 
+/* Cheap resize mode.
+
+   Windows emits one resize per frame while the user drags a window edge, so the
+   whole tree relayouts and repaints at display rate. The expensive parts of this
+   UI are the animated transitions, the card shadow and the blurred backdrop —
+   all of them decorative, none of them needed mid-drag. Dropping them for exactly
+   the duration of the drag is what makes a resize feel like a plain native
+   window instead of a heavy one.
+
+   The class is set by `AppComponent` from the OS `WM_ENTERSIZEMOVE`/
+   `WM_EXITSIZEMOVE` pair, so it is scoped to a real drag: a programmatic resize,
+   a maximize animation or a snap never sees it, and there is no timer to guess
+   when the drag ended.
+
+   `transition: none !important` is deliberate. These rules have to beat the
+   utilities on the elements themselves, and a transition that starts on the same
+   frame the size changes is exactly the cost being removed.
+
+   `contain` is the second half of the cost. Without it the layout of every
+   descendant is recomputed against a changing containing block, which is what
+   keeps the CPU busy for the whole drag even with nothing animating. `layout
+   paint` scopes that work to the root's own box; `size` is deliberately NOT
+   included, because the root has to follow the window. */
+.is-resizing {
+  contain: layout paint;
+}
+
+.is-resizing,
+.is-resizing * {
+  transition: none !important;
+  animation-play-state: paused !important;
+}
+
+.is-resizing .is-resizing-static {
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  filter: none !important;
+}
+
 @layer utilities {
   .typing-dot {
     animation: typing-dot 1.2s ease-in-out infinite;
@@ -265,19 +360,33 @@
       opacity: 0.7;
     }
   }
-}
 
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
+  /* The first message of a run is told apart by a single squared corner.
 
-::-webkit-scrollbar-thumb {
-  background: var(--muted-foreground);
-  border-radius: 5px;
-}
+     A speech bubble is usually drawn with a protruding tail, but a tail is a
+     second shape that has to be aligned with the bubble's own edge on every
+     theme and every radius, and it is easy to get subtly wrong: a `mask-image`
+     wedge needs the box, mask and background to line up exactly and produces a
+     square blob otherwise, a rotated square puts its corners at angles that do
+     not match the bubble's radius and leaves a notch, and even a bordered
+     triangle has to be nudged 1px under the border to hide its seam.
 
-::-webkit-scrollbar-track {
-  border-radius: 5px;
-  background: var(--muted);
+     Squaring one corner instead says the same thing with no extra element and no
+     alignment: the run opens on the square corner and every continuation keeps
+     the full rounded rectangle, so a burst still reads as one speech. The corner
+     that goes square is the one on the speaker's side of the *top* edge — left
+     for a received message, right for an own one — which is where a tail would
+     have attached.
+
+     Only the bubble that opens a run carries these classes; `messageRows` decides
+     that from the author and the time gap. The class names say "run start" rather
+     than "tail" because there is no tail any more — a name that described a shape
+     the rule no longer draws would be misleading to the next reader. */
+  .bubble-run-start-received {
+    border-top-left-radius: 0;
+  }
+
+  .bubble-run-start-own {
+    border-top-right-radius: 0;
+  }
 }

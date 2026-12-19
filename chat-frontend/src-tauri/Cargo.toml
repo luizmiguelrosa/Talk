@@ -1,6 +1,6 @@
 [package]
 name = "talk"
-version = "1.3.2"
+version = "1.4.0"
 description = "Talk — lightweight internal chat client"
 authors = ["Luiz Miguel Rosa Lazarini Rubio"]
 edition = "2021"
@@ -18,11 +18,22 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# `tray-icon` is what makes the OS tray entry available; without the feature the
+# tray builder compiles to nothing and the hidden-icons area has no right-click
+# menu at all.
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
+# The update channel is a GitHub release feed. `updater` downloads and installs
+# the new bundle; `process` is what restarts the app into the installed build,
+# because the updater deliberately does not relaunch on its own.
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+# Writes the OS "run at login" entry. The plugin owns the platform-specific
+# mechanism (Run key on Windows, LaunchAgent on macOS), so the app does not.
+tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -30,10 +41,28 @@ serde_json = "1"
 # silently dropped. The notification plugin only attaches that id when the exe
 # does not live in `target/debug` or `target/release`, which is true for the
 # installed build but leaves a portable exe copied somewhere else without an
-# identity — so the registration below is what makes toasts survive being run
+# identity — so the registry registration is what makes toasts survive being run
 # from outside the install directory.
+#
+# The same crate answers the questions the app cannot answer from the webview:
+# how long since the last keyboard or mouse input anywhere on the machine
+# (`GetLastInputInfo`), whether the session is locked (`WTSRegisterSessionNotification`
+# plus the `WM_WTSSESSION_CHANGE` it posts), and when the user starts and stops
+# dragging the window edge (`WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`, read through a
+# window subclass).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_System_Registry", "Win32_Security"] }
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  # SECURITY_ATTRIBUTES is a parameter of RegCreateKeyExW.
+  "Win32_Security",
+  "Win32_System_Registry",
+  # GetTickCount64, the clock GetLastInputInfo reports against.
+  "Win32_System_SystemInformation",
+  "Win32_System_RemoteDesktop",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

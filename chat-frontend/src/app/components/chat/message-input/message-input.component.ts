@@ -1,9 +1,11 @@
+import { DOCUMENT } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
   Injector,
   OnDestroy,
+  OnInit,
   afterNextRender,
   computed,
   inject,
@@ -62,6 +64,48 @@ const COUNTER_VISIBLE_AFTER = 400;
 /** A mention token cannot carry whitespace, so only these names are offered. */
 const MENTION_SAFE_NAME = /^[A-Za-z0-9._-]+$/;
 
+/**
+ * Whether a keystroke is ordinary typing, as opposed to a shortcut, a modifier
+ * on its own, or a key that moves around or activates something.
+ *
+ * `key` rather than `code`: a dead key, an input-method composition and a
+ * non-Latin layout all produce a `key` of the single character they will type,
+ * which is exactly the case that must move the caret into the composer. Every
+ * named key (`Shift`, `ArrowLeft`, `F5`, `Escape`) has a `key` longer than one
+ * character, so length is what separates them.
+ */
+function isTypableKey(event: KeyboardEvent): boolean {
+  // A modified key belongs to a shortcut the browser or the OS owns; stealing
+  // Ctrl+A or Alt+Tab would break both.
+  if (event.ctrlKey || event.metaKey || event.altKey) {
+    return false;
+  }
+
+  return event.key.length === 1;
+}
+
+/**
+ * Elements that keep their own keystrokes, so a letter typed into one must never
+ * be pulled into the composer.
+ *
+ * Two very different things are protected here, for two different reasons:
+ *
+ * - An open dialog. It is a form the user chose to fill, and having a keystroke
+ *   teleport to a composer behind it would make the form impossible to use.
+ *   Matching the whole overlay container also covers the confirm dialogs.
+ * - The conversation search. It is the one text field that lives on the same
+ *   screen as the composer, so pulling its keystrokes away would leave it
+ *   permanently unusable — the user would have to click it again for every
+ *   letter. Everything else on the screen yields to the composer, which is the
+ *   point: a keystroke that would otherwise be thrown away by a button, a link
+ *   or the page body lands in the chat instead.
+ */
+const KEEPS_ITS_OWN_KEYSTROKES = ['.cdk-overlay-container', '#sidebar-dm-search'].join(', ');
+
+function keepsItsOwnKeystrokes(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(KEEPS_ITS_OWN_KEYSTROKES) !== null;
+}
+
 function formatLabel(file: File): string {
   const extension = file.name.split('.').pop()?.toUpperCase() ?? '';
   const subtype = file.type.split('/')[1]?.toUpperCase() ?? '';
@@ -79,7 +123,11 @@ function formatLabel(file: File): string {
   standalone: true,
   imports: [NgIcon, ZardButtonComponent, ZardTextareaComponent, UserAvatarComponent],
   host: {
-    class: 'block shrink-0 border-t bg-background/60 p-3 sm:p-4',
+    // The bar shares its surface with the public room list (`--composer-bar`), so
+    // the two read as the same inset strip rather than two unrelated panels. The
+    // old translucent `bg-background/60` made the bar change colour with
+    // whatever sat behind it, which is what made the light theme look uneven.
+    class: 'block shrink-0 border-t bg-composer-bar p-3 sm:p-4',
     '(paste)': 'onPaste($event)',
     '(dragover)': 'onDragOver($event)',
     '(dragleave)': 'onDragLeave($event)',
@@ -218,7 +266,7 @@ function formatLabel(file: File): string {
             (keyup)="onCaretMove()"
             (click)="onCaretMove()"
             (blur)="closeMentions()"
-            placeholder="Escreva uma mensagem..."
+            placeholder="Escreva uma mensagem"
             aria-label="Mensagem"
             [disabled]="disabled()"
           ></textarea>
@@ -251,10 +299,11 @@ function formatLabel(file: File): string {
   changeDetection: ChangeDetectionStrategy.OnPush,
   viewProviders: [provideIcons({ lucidePaperclip, lucideSend, lucideUsers, lucideX })],
 })
-export class MessageInputComponent implements OnDestroy {
+export class MessageInputComponent implements OnInit, OnDestroy {
   private readonly userService = inject(UserService);
   private readonly authService = inject(AuthService);
   private readonly injector = inject(Injector);
+  private readonly document = inject(DOCUMENT);
 
   readonly disabled = input(false);
   /**
@@ -283,6 +332,32 @@ export class MessageInputComponent implements OnDestroy {
   private readonly picker = viewChild<ElementRef<HTMLInputElement>>('picker');
   private readonly field = viewChild<ElementRef<HTMLTextAreaElement>>('field');
   private nextFileId = 0;
+
+  /**
+   * Focuses the field when the user starts typing anywhere else on the page.
+   *
+   * A chat window is a place people start typing in without clicking first, and
+   * a keystroke that went nowhere is lost input. The listener is on `document`
+   * in the capture phase and only reacts when the keystroke would otherwise be
+   * thrown away: the composer must be unlocked, no dialog may be open, the
+   * conversation search must not be the target, and the key must produce a
+   * character rather than being a shortcut, a modifier or a navigation key.
+   */
+  private readonly onGlobalKeydown = (event: KeyboardEvent): void => {
+    if (this.disabled() || this.ownsFocus(event.target) || !isTypableKey(event)) {
+      return;
+    }
+
+    const field = this.field()?.nativeElement;
+    if (!field) {
+      return;
+    }
+
+    // The character is typed into the field rather than swallowed: focusing in
+    // the capture phase, before the default action, is what lets the same
+    // keystroke land in the field instead of vanishing.
+    field.focus();
+  };
 
   protected readonly overLimit = computed(() => this.value().length > this.maxLength);
 
@@ -362,8 +437,58 @@ export class MessageInputComponent implements OnDestroy {
     this.userService.loadGroupsOnce().subscribe({ error: () => undefined });
   }
 
+  ngOnInit(): void {
+    // Capture phase, so the focus lands before the browser's default action and
+    // the same keystroke is typed into the composer instead of being dropped by
+    // the element that had focus.
+    this.document.addEventListener('keydown', this.onGlobalKeydown, true);
+  }
+
+  /**
+   * Whether the keystroke belongs somewhere other than the composer — an open
+   * dialog, the conversation search, or this component's own controls.
+   */
+  private ownsFocus(target: EventTarget | null): boolean {
+    if (keepsItsOwnKeystrokes(target)) {
+      return true;
+    }
+
+    const host = this.field()?.nativeElement.closest('chat-message-input');
+    return host instanceof Node && target instanceof Node && host.contains(target);
+  }
+
   ngOnDestroy(): void {
+    this.document.removeEventListener('keydown', this.onGlobalKeydown, true);
     this.releasePreviews();
+  }
+
+  /**
+   * Puts the caret in the composer. Called by the room when a conversation is
+   * opened, so the first keystroke after navigating lands in the chat rather
+   * than being lost with whatever had focus before.
+   *
+   * It is a method rather than the room reaching into the DOM: the textarea is
+   * this component's own viewChild, and a document-wide lookup would break as
+   * soon as two composers existed.
+   */
+  focusField(): void {
+    const textarea = this.field()?.nativeElement;
+    if (!textarea) {
+      return;
+    }
+
+    // A detached element cannot take focus, and focusing one would leave the
+    // document with no active element at all — the caret would silently go
+    // nowhere. This is the case a fresh route leaves behind for a frame.
+    if (!textarea.isConnected) {
+      return;
+    }
+
+    textarea.focus();
+    // The caret goes to the end of whatever was already typed, which is what a
+    // click into the field would do.
+    const end = textarea.value.length;
+    textarea.setSelectionRange(end, end);
   }
 
   protected onInput(event: Event): void {

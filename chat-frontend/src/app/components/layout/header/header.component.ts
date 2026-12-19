@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@a
 import { Router } from '@angular/router';
 
 import { NgIcon, provideIcons } from '@ng-icons/core';
-import { lucideCheck, lucideKeyRound, lucideLogOut, lucideMenu, lucideSettings, lucideShield } from '@ng-icons/lucide';
+import { lucideCheck, lucideKeyRound, lucideLogOut, lucideMenu, lucideRefreshCw, lucideSettings, lucideShield } from '@ng-icons/lucide';
 
 import { ZardAvatarComponent } from '@/shared/components/avatar/avatar.component';
 import { ZardButtonComponent } from '@/shared/components/button';
@@ -12,12 +12,13 @@ import { ZardSeparatorComponent } from '@/shared/components/separator';
 import { ZardSidebarService } from '@/shared/components/sidebar/sidebar.service';
 import { initials } from '@/shared/utils/initials';
 
-import { SettingsDialogComponent } from '@/components/settings/settings-dialog/settings-dialog.component';
+import { SettingsDialogComponent, type SettingsDialogData } from '@/components/settings/settings-dialog/settings-dialog.component';
 import { UserAvatarComponent } from '@/components/shared/user-avatar/user-avatar.component';
 
 import { AuthService } from '@/services/auth.service';
 import { PermissionService } from '@/services/permission.service';
 import { StatusService } from '@/services/status.service';
+import { UpdateService } from '@/services/update.service';
 import { WebSocketService } from '@/services/websocket.service';
 
 /**
@@ -68,12 +69,32 @@ import { WebSocketService } from '@/services/websocket.service';
         </span>
       }
 
+      <!-- An available update is announced here rather than in a modal: it is
+           news, not a decision that has to be made before using the app. The
+           button opens the settings screen, which is where the download is
+           started, so the notice itself never changes anything. -->
+      @if (updates.notice(); as updateNotice) {
+        <button
+          z-button
+          zType="outline"
+          zSize="sm"
+          type="button"
+          class="ml-auto shrink-0 gap-1.5 border-primary/40 text-primary"
+          [attr.title]="'Abrir as configurações de atualização'"
+          (click)="openUpdates()"
+        >
+          <ng-icon name="lucideRefreshCw" [class.animate-spin]="updates.phase() === 'downloading'" />
+          <span class="truncate">{{ updateNotice }}</span>
+        </button>
+      }
+
       <button
         zPopover
         [zContent]="accountMenu"
         zPlacement="bottom"
         zAlign="end"
-        class="ml-auto flex items-center gap-2 rounded-full py-1 pr-3 pl-1 transition-colors hover:bg-accent hover:text-accent-foreground"
+        class="flex items-center gap-2 rounded-full py-1 pr-3 pl-1 transition-colors hover:bg-accent hover:text-accent-foreground"
+        [class.ml-auto]="!updates.notice()"
         aria-label="Conta"
       >
         <!-- The status dot pins to the avatar's corner so it reads as a property
@@ -102,8 +123,8 @@ import { WebSocketService } from '@/services/websocket.service';
           </div>
 
           <div class="flex flex-col gap-0.5">
-            <span class="px-2 text-xs font-medium text-muted-foreground">Status</span>
-
+            <!-- No "Status" heading: the three rows each carry their own dot and
+                 label, so the heading only repeated what they already say. -->
             @for (option of statusOptions; track option.value) {
               <button
                 z-button
@@ -148,7 +169,7 @@ import { WebSocketService } from '@/services/websocket.service';
     </header>
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  viewProviders: [provideIcons({ lucideMenu, lucideLogOut, lucideSettings, lucideCheck, lucideShield, lucideKeyRound })],
+  viewProviders: [provideIcons({ lucideMenu, lucideLogOut, lucideSettings, lucideCheck, lucideShield, lucideKeyRound, lucideRefreshCw })],
 })
 export class HeaderComponent {
   private readonly sidebar = inject(ZardSidebarService);
@@ -159,6 +180,7 @@ export class HeaderComponent {
 
   protected readonly statusService = inject(StatusService);
   protected readonly permissionService = inject(PermissionService);
+  protected readonly updates = inject(UpdateService);
 
   /** The three availability states offered by the account menu. */
   protected readonly statusOptions: readonly { value: UserStatus; label: string; dotClass: string }[] = [
@@ -237,20 +259,37 @@ export class HeaderComponent {
   }
 
   protected openSettings(): void {
-      // The popover has to be gone before the dialog opens, or it stacks above it
-      // and the click-outside handler of the dialog fires against the wrong layer.
-      this.dialogService.create({
-        zTitle: 'Configurações',
-        zHideHeader: true,
-        zHideFooter: true,
-        zContent: SettingsDialogComponent,
-        zWidth: '56rem',
-        // The dialog ships a `sm:max-w-sm` cap that would hold it at 24rem no
-        // matter what `zWidth` asks for; overriding the utility lets the width
-        // through without editing the vendored component.
-        zCustomClasses: 'sm:max-w-4xl',
-      });
-    }
+    this.showSettings();
+  }
+
+  /**
+   * The header's update notice lands on the update category, so acting on the
+   * notice is one click rather than "open settings, then find the right screen".
+   */
+  protected openUpdates(): void {
+    this.showSettings('updates');
+  }
+
+  private showSettings(categoryId?: string): void {
+    // The popover has to be gone before the dialog opens, or it stacks above it
+    // and the click-outside handler of the dialog fires against the wrong layer.
+    this.dialogService.create<unknown, SettingsDialogData | undefined>({
+      zTitle: 'Configurações',
+      zHideHeader: true,
+      zHideFooter: true,
+      zContent: SettingsDialogComponent,
+      zData: categoryId ? { categoryId } : undefined,
+      // A width rather than a fixed size: the dialog's own `w-full` and
+      // `max-w-[calc(100%-2rem)]` clamp it to the window, so a narrow window
+      // shrinks the panel instead of letting it run past the edges and hide the
+      // two-pane layout behind the frame.
+      zWidth: 'min(56rem, calc(100dvw - 2rem))',
+      // The dialog ships a `sm:max-w-sm` cap that would hold it at 24rem no
+      // matter what `zWidth` asks for; overriding the utility lets the width
+      // through without editing the vendored component.
+      zCustomClasses: 'sm:max-w-4xl',
+    });
+  }
 
     protected logout(): void {
     // The socket carries the identity, so it has to go down with the session;

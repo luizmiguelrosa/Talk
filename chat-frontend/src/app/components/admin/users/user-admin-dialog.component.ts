@@ -149,10 +149,9 @@ export interface UserAdminDialogData {
             >
               @for (role of roles(); track role.id) {
                 <z-select-item [zValue]="role.id">
-                  <span class="flex items-center gap-2">
-                    <span class="size-3 shrink-0 rounded-full" [style.background]="role.color"></span>
-                    <span class="truncate">{{ role.name }}</span>
-                  </span>
+                  <!-- No colour dot: a role is a label, and the colour the app
+                       uses belongs to groups. -->
+                  <span class="truncate">{{ role.name }}</span>
                 </z-select-item>
               }
             </z-select>

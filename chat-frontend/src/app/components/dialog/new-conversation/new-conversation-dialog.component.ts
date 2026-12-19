@@ -40,7 +40,7 @@ import { UserService } from '@/services/user.service';
       <input
         z-input
         type="search"
-        placeholder="Buscar usuário..."
+        placeholder="Buscar usuário"
         aria-label="Buscar usuário"
         [value]="query()"
         (input)="onSearch($event)"

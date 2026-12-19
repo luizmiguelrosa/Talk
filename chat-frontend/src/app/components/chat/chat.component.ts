@@ -32,8 +32,10 @@ import { SidebarComponent } from '../layout/sidebar/sidebar.component';
         <!-- m-2 ml-0 keeps the rail flush while the content floats. The rail and the
              app bar are both canvas (sidebar tracks it in styles.css); muted is
              the one step up from it, so the content card reads as the raised
-             surface. -->
-        <main class="m-2 ml-0 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-muted shadow-sm">
+             surface. The is-resizing-static class drops its shadow while the
+             window is dragged, which is one of the per-frame repaints the resize
+             mode exists to avoid. -->
+        <main class="is-resizing-static m-2 ml-0 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-muted shadow-sm">
           <router-outlet />
         </main>
       </div>

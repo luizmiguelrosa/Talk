@@ -19,7 +19,6 @@ import type { ClassValue } from 'clsx';
 
 import { buttonVariants } from '@/shared/components/button/button.variants';
 import {
-  ZARD_SIDEBAR_WIDTH,
   ZARD_SIDEBAR_WIDTH_ICON,
   ZARD_SIDEBAR_WIDTH_MOBILE,
 } from '@/shared/components/sidebar/sidebar.constants';
@@ -82,8 +81,20 @@ export class ZardSidebarProviderComponent implements OnInit {
 
   // The docs site declares a global `--sidebar-width` for its own navigation, so the variables have
   // to be set inline on this host to win inside the provider's scope.
+  //
+  // The expanded width is responsive rather than fixed. On a large window it
+  // lands on `15rem`, which is exactly the public room list's `lg:w-60`, so the
+  // two side panels read as a matched pair instead of one being a step wider than
+  // the other. Below that it shrinks with the viewport: `16rem` beside a 12rem
+  // room list and an 800px window floor leaves the conversation too narrow to
+  // read, and narrowing the rail is the cheapest of the three panes to give up
+  // because its rows already truncate their name and preview.
   protected readonly hostStyle = computed(() =>
-    [`--sidebar-width: ${ZARD_SIDEBAR_WIDTH}`, `--sidebar-width-icon: ${ZARD_SIDEBAR_WIDTH_ICON}`, this.style()]
+    [
+      '--sidebar-width: clamp(11rem, 22vw, 15rem)',
+      `--sidebar-width-icon: ${ZARD_SIDEBAR_WIDTH_ICON}`,
+      this.style(),
+    ]
       .filter(Boolean)
       .join('; '),
   );

@@ -56,69 +56,63 @@ function relativeLuminance(color: string): number | null {
   imports: [NgIcon, ZardButtonComponent, UserAvatarComponent],
   template: `
     @if (user(); as profile) {
+      <!-- The avatar is sized to the details block rather than to a stock avatar
+           size: size-14 matches the three compact lines beside it (name, role,
+           status), so the picture and the text share one visual height. zClass is
+           the component's own extension point — a [class] binding would replace
+           its host class instead of merging with it. -->
       <div class="flex items-center gap-3">
-        <span class="relative shrink-0">
-          <app-user-avatar
-            size="lg"
-            [userId]="profile.id"
-            [name]="profile.name"
-            [username]="profile.username"
-          />
-        </span>
+        <app-user-avatar
+          size="lg"
+          zClass="size-14"
+          [userId]="profile.id"
+          [name]="profile.name"
+          [username]="profile.username"
+        />
 
-        <div class="min-w-0 pr-8">
-          <span class="flex items-center gap-1.5">
+        <div class="flex min-w-0 flex-1 flex-col justify-center gap-0.5 pr-8">
+          <!-- The username sits beside the name, on the same baseline, so the
+               identity reads as one line. The role then takes the username's size
+               beneath it, and the presence follows — each a smaller, quieter step
+               down, which is what makes the name the only thing the eye lands on. -->
+          <div class="flex flex-wrap items-baseline gap-x-2">
             <p class="truncate text-base font-medium">{{ profile.name || profile.username }}</p>
+            <p class="truncate text-sm text-muted-foreground">&#64;{{ profile.username }}</p>
+          </div>
+
+          @if (profile.role; as role) {
+            <p class="truncate text-sm text-muted-foreground">{{ role.name }}</p>
+          }
+
+          <span
+            class="flex items-center gap-1.5 text-sm text-muted-foreground"
+            [attr.title]="presence(profile.id)?.label ?? 'Offline'"
+          >
             <span
-              class="flex shrink-0 items-center gap-1 text-sm text-muted-foreground"
-              [attr.title]="presence(profile.id)?.label ?? 'Offline'"
-            >
-              <span
-                class="size-2 shrink-0 rounded-full"
-                [class]="presence(profile.id)?.class ?? 'bg-muted-foreground'"
-              ></span>
-              {{ presence(profile.id)?.label ?? 'Offline' }}
-            </span>
+              class="size-2 shrink-0 rounded-full"
+              [class]="presence(profile.id)?.class ?? 'bg-muted-foreground'"
+            ></span>
+            {{ presence(profile.id)?.label ?? 'Offline' }}
           </span>
-          <p class="truncate text-sm text-muted-foreground">&#64;{{ profile.username }}</p>
         </div>
       </div>
 
-      <dl class="mt-4 grid grid-cols-[auto_1fr] items-start gap-x-4 gap-y-2 text-sm">
-        <dt class="text-muted-foreground">Grupos</dt>
-        <dd>
-          @if (profile.groups.length === 0) {
-            <span class="text-muted-foreground">Sem grupo</span>
-          } @else {
-            <span class="flex flex-wrap gap-1">
-              @for (group of profile.groups; track group.id) {
-                <span
-                  class="rounded-full px-2 py-0.5 text-xs"
-                  [style.background]="group.color"
-                  [style.color]="chipForeground(group.color)"
-                >
-                  {{ group.name }}
-                </span>
-              }
-            </span>
-          }
-        </dd>
-
-        <dt class="text-muted-foreground">Cargo</dt>
-        <dd>
-          @if (profile.role) {
+      <!-- Groups are rendered as bare tags: they are the coloured, permission-
+           bearing entity, and a "Grupos" label above a row of chips only added a
+           word the chips themselves already say. -->
+      @if (profile.groups.length > 0) {
+        <div class="mt-3 flex flex-wrap gap-1">
+          @for (group of profile.groups; track group.id) {
             <span
               class="rounded-full px-2 py-0.5 text-xs"
-              [style.background]="profile.role.color"
-              [style.color]="chipForeground(profile.role.color)"
+              [style.background]="group.color"
+              [style.color]="chipForeground(group.color)"
             >
-              {{ profile.role.name }}
+              {{ group.name }}
             </span>
-          } @else {
-            <span class="text-muted-foreground">Sem cargo</span>
           }
-        </dd>
-      </dl>
+        </div>
+      }
 
       @if (canSendMessage && profile.id !== currentUserId) {
         <button

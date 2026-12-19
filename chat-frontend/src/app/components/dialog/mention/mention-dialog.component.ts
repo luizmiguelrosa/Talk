@@ -61,52 +61,46 @@ function relativeLuminance(color: string): number | null {
         </span>
 
         <div class="min-w-0">
-          <p class="truncate text-base font-medium">{{ profile.name || profile.username }}</p>
-          <p class="truncate text-sm text-muted-foreground">&#64;{{ profile.username }}</p>
+          <!-- The name and username share one line and the role sits under it, the
+               same shape the user profile dialog uses, so one person does not
+               describe themselves two different ways depending on how they were
+               opened. -->
+          <div class="flex flex-wrap items-baseline gap-x-2">
+            <p class="truncate text-base font-medium">{{ profile.name || profile.username }}</p>
+            <p class="truncate text-sm text-muted-foreground">&#64;{{ profile.username }}</p>
+          </div>
+
+          @if (profile.role; as role) {
+            <p class="truncate text-sm text-muted-foreground">{{ role.name }}</p>
+          }
         </div>
       </div>
 
-      <dl class="mt-4 grid grid-cols-[auto_1fr] items-start gap-x-4 gap-y-2 text-sm">
-        <dt class="text-muted-foreground">Grupos</dt>
-        <dd>
-          @if (profile.groups.length === 0) {
-            <span class="text-muted-foreground">Sem grupo</span>
-          } @else {
-            <span class="flex flex-wrap gap-1">
-              @for (group of profile.groups; track group.id) {
-                <span
-                  class="rounded-full px-2 py-0.5 text-xs"
-                  [style.background]="group.color"
-                  [style.color]="chipForeground(group.color)"
-                >
-                  {{ group.name }}
-                </span>
-              }
-            </span>
-          }
-        </dd>
+      <!-- Groups only: they are the coloured, permission-bearing entity, while the
+           role already reads under the name and would only repeat the same
+           identity in a second style. -->
+      <div class="mt-4">
+        @if (profile.groups.length === 0) {
+          <p class="text-sm text-muted-foreground">Sem grupo</p>
+        } @else {
+          <div class="flex flex-wrap gap-1">
+            @for (group of profile.groups; track group.id) {
+              <span
+                class="rounded-full px-2 py-0.5 text-xs"
+                [style.background]="group.color"
+                [style.color]="chipForeground(group.color)"
+              >
+                {{ group.name }}
+              </span>
+            }
+          </div>
+        }
+      </div>
 
-        <dt class="text-muted-foreground">Cargo</dt>
-        <dd>
-          @if (profile.role) {
-            <span
-              class="rounded-full px-2 py-0.5 text-xs"
-              [style.background]="profile.role.color"
-              [style.color]="chipForeground(profile.role.color)"
-            >
-              {{ profile.role.name }}
-            </span>
-          } @else {
-            <span class="text-muted-foreground">Sem cargo</span>
-          }
-        </dd>
-
-        <dt class="text-muted-foreground">Status</dt>
-        <dd class="flex items-center gap-2">
-          <span class="size-2 shrink-0 rounded-full" [class]="presence(profile.id)?.class ?? 'bg-muted-foreground'"></span>
-          {{ presence(profile.id)?.label ?? 'Offline' }}
-        </dd>
-      </dl>
+      <div class="mt-2 flex items-center gap-2 text-sm">
+        <span class="size-2 shrink-0 rounded-full" [class]="presence(profile.id)?.class ?? 'bg-muted-foreground'"></span>
+        {{ presence(profile.id)?.label ?? 'Offline' }}
+      </div>
     } @else if (mention.kind === 'all') {
       <!-- @all names everyone in the room, so the dialog lists them. A public
            room is open to the whole directory, which is the audience it reaches. -->

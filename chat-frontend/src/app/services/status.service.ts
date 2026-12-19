@@ -1,16 +1,17 @@
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 
-import { isTauri } from '@tauri-apps/api/core';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 import { WebSocketService } from './websocket.service';
 
-/** How long without mouse or keyboard input before the user reads as away. */
-const IDLE_TIMEOUT_MS = 2 * 60 * 1000;
-/** Activity is sampled at this interval, not on every pointer move. */
-const ACTIVITY_THROTTLE_MS = 1000;
-/** How often the idle clock is checked while the window stays open. */
-const IDLE_CHECK_MS = 15 * 1000;
+/** How long without keyboard or mouse input before the user reads as away. */
+const IDLE_TIMEOUT_SECONDS = 5 * 60;
+/** How often the OS idle clock is read. */
+const IDLE_POLL_MS = 15 * 1000;
+
+/** Emitted by the Rust shell when the session locks (`true`) or unlocks (`false`). */
+const SESSION_LOCK_EVENT = 'talk://session-lock';
 
 /**
  * The user's status, persisted so a restart keeps the choice — the same reason
@@ -18,11 +19,21 @@ const IDLE_CHECK_MS = 15 * 1000;
  * chat socket, so other clients can colour the user's presence dot.
  *
  * Two layers are kept apart: `current` is the choice the user made, while
- * `status` is what peers should see. The screen being locked, the window losing
- * focus, or the machine going untouched flips the visible status to "away"
- * without overwriting the choice, so coming back restores "online"
+ * `status` is what peers should see. Inactivity flips the visible status to
+ * "away" without overwriting the choice, so coming back restores "online"
  * automatically. Do Not Disturb is a sticky override: it is never replaced by
  * the idle detector, in either direction.
+ *
+ * Both signals come from the OS, not from this window:
+ *
+ * - `GetLastInputInfo`, through `get_idle_seconds`, counts the time since the
+ *   last keyboard or mouse input *anywhere on the machine*. Listening to the
+ *   webview's own events was the previous approach and it only saw input while
+ *   the app had focus, so a user working in another application read as away.
+ * - The session notification reports a locked screen as its own event instead of
+ *   being inferred from a hidden document, because a minimized window reports
+ *   hidden too and putting the app away is not the same statement as leaving the
+ *   desk.
  */
 @Injectable({ providedIn: 'root' })
 export class StatusService {
@@ -32,8 +43,9 @@ export class StatusService {
 
   private readonly current = signal<UserStatus>(this.read());
   private readonly idle = signal(false);
+  private readonly locked = signal(false);
 
-  /** The status as peers see it: the choice, with idle folded in. */
+  /** The status as peers see it: the choice, with idle and lock folded in. */
   readonly status = computed<UserStatus>(() => {
     const base = this.current();
     // Do Not Disturb outranks presence: it is an explicit instruction, and an
@@ -41,15 +53,15 @@ export class StatusService {
     if (base === 'dnd') {
       return 'dnd';
     }
-    return this.idle() ? 'away' : base;
+    return this.idle() || this.locked() ? 'away' : base;
   });
 
   /** True while the user has chosen Do Not Disturb, which mutes notifications. */
   readonly isDnd = computed(() => this.status() === 'dnd');
 
-  private lastActivity = Date.now();
   private detectionStarted = false;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
+  private unlistenLock: UnlistenFn | null = null;
 
   constructor() {
     // Announce the visible status whenever it changes, and again when the
@@ -63,32 +75,20 @@ export class StatusService {
     });
   }
 
-  /** Choosing a status is an explicit action, so it also resets the idle clock. */
+  /** Choosing a status is an explicit action, so it also clears the idle state. */
   setStatus(status: UserStatus): void {
     this.current.set(status);
     this.idle.set(false);
-    this.lastActivity = Date.now();
     localStorage.setItem(StatusService.STORAGE_KEY, status);
   }
 
   /**
    * Starts the availability detector.
    *
-   * Away is reached three ways, and "online" is restored by any of them ending:
-   *
-   * - the document reports itself hidden, which is what a locked screen or a
-   *   hidden window does on this platform;
-   * - the window loses focus, because the user has moved to another application
-   *   and is no longer looking at this one;
-   * - two minutes pass without mouse or keyboard input, which covers a machine
-   *   left alone while the window is still in front.
-   *
-   * Minimizing is deliberately excluded from the focus rule. Every other window
-   * already makes this one blur, and treating that as away reported the user as
-   * absent while they were still working in another app — but a minimized window
-   * is a different statement: the user put this app away. So blur marks away
-   * only while the window is still visible, which is checked through the Tauri
-   * window API where it exists and skipped in a plain browser tab.
+   * Outside the desktop shell there is no OS reading to ask for, so the browser
+   * development path keeps the in-window activity clock as a fallback. It is
+   * deliberately not used inside the shell: there, the OS reading is strictly
+   * better and having both would let the weaker one win.
    */
   startIdleDetection(): void {
     if (this.detectionStarted || typeof window === 'undefined') {
@@ -96,85 +96,98 @@ export class StatusService {
     }
     this.detectionStarted = true;
 
-    const markActive = () => this.markActive();
-    const throttledActive = () => {
-      if (Date.now() - this.lastActivity >= ACTIVITY_THROTTLE_MS) {
-        this.markActive();
-      }
-    };
+    if (!isTauri()) {
+      this.startBrowserFallback();
+      return;
+    }
 
-    window.addEventListener('mousemove', throttledActive, { passive: true });
-    window.addEventListener('mousedown', markActive, { passive: true });
-    window.addEventListener('keydown', markActive, { passive: true });
-    window.addEventListener('wheel', throttledActive, { passive: true });
-    window.addEventListener('touchstart', markActive, { passive: true });
+    void this.listenForLock();
 
-    // A locked screen and a hidden window both report the document as hidden on
-    // this platform, which is the closest portable signal to a lock event.
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        this.markAway();
-      } else {
-        this.markActive();
-      }
-    });
-
-    this.watchWindowFocus();
-
-    this.idleTimer = setInterval(() => {
-      if (Date.now() - this.lastActivity >= IDLE_TIMEOUT_MS) {
-        this.markAway();
-      }
-    }, IDLE_CHECK_MS);
+    this.idleTimer = setInterval(() => void this.pollIdle(), IDLE_POLL_MS);
+    void this.pollIdle();
   }
 
   /**
-   * Window focus is the "is the user on the machine" signal. Coming back is
-   * always activity. Leaving is only away while the window is not minimized:
-   * a minimized window means the app was put away, which the visibility path
-   * already covers, and treating ordinary blur as away made the dot flicker
-   * every time the user glanced at another window.
+   * The OS idle clock. A failed or unavailable call leaves the last known state
+   * alone rather than guessing, so a platform without the API never flickers the
+   * user to away.
    */
-  private watchWindowFocus(): void {
-    window.addEventListener('focus', () => this.markActive());
-
-    window.addEventListener('blur', () => {
-      if (!isTauri()) {
-        // A browser tab reports blur whenever the developer switches windows,
-        // and has no way to tell that from minimizing, so the idle clock is the
-        // only signal there.
+  private async pollIdle(): Promise<void> {
+    try {
+      const seconds = await invoke<number | null>('get_idle_seconds');
+      if (seconds === null) {
         return;
       }
 
-      void this.isWindowMinimized().then(minimized => {
-        if (!minimized) {
-          this.markAway();
+      this.idle.set(seconds >= IDLE_TIMEOUT_SECONDS);
+    } catch {
+      // The command is registered by the shell; if it is missing, presence falls
+      // back to whatever was last known.
+    }
+  }
+
+  /**
+   * Lock and unlock come from the session notification the shell registers. The
+   * lock immediately marks away; the unlock is activity, and the next idle poll
+   * confirms the user is back rather than reporting a stale reading.
+   */
+  private async listenForLock(): Promise<void> {
+    try {
+      this.unlistenLock = await listen<boolean>(SESSION_LOCK_EVENT, event => {
+        this.locked.set(event.payload);
+        if (!event.payload) {
+          void this.pollIdle();
         }
       });
-    });
-  }
-
-  private async isWindowMinimized(): Promise<boolean> {
-    try {
-      return await getCurrentWindow().isMinimized();
-    } catch {
-      // The API is absent outside the shell or was denied; treating the window
-      // as visible keeps the focus rule working.
-      return false;
+    } catch (err) {
+      console.error('StatusService: could not watch the session lock state', err);
     }
   }
 
-  private markActive(): void {
-    this.lastActivity = Date.now();
-    if (this.idle()) {
+  /**
+   * Browser fallback: the old in-window behavior. Kept because `npm start` runs
+   * the client in a tab with no Tauri IPC, and presence would otherwise never
+   * leave "online" there.
+   */
+  private startBrowserFallback(): void {
+    let lastActivity = Date.now();
+
+    const markActive = () => {
+      lastActivity = Date.now();
       this.idle.set(false);
-    }
+    };
+
+    window.addEventListener('mousemove', markActive, { passive: true });
+    window.addEventListener('mousedown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    window.addEventListener('wheel', markActive, { passive: true });
+    window.addEventListener('touchstart', markActive, { passive: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.idle.set(true);
+      } else {
+        markActive();
+      }
+    });
+
+    this.idleTimer = setInterval(() => {
+      if (Date.now() - lastActivity >= IDLE_TIMEOUT_SECONDS * 1000) {
+        this.idle.set(true);
+      }
+    }, IDLE_POLL_MS);
   }
 
-  private markAway(): void {
-    if (!this.idle()) {
-      this.idle.set(true);
+  /** Releases the OS listener and the poll; the app root never unmounts today. */
+  stopIdleDetection(): void {
+    if (this.idleTimer !== null) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = null;
     }
+
+    void this.unlistenLock?.();
+    this.unlistenLock = null;
+    this.detectionStarted = false;
   }
 
   private read(): UserStatus {

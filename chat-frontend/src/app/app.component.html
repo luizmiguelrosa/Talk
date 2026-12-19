@@ -1,10 +1,16 @@
-@if (booting()) {
-  <app-startup-loading />
-}
+<!-- The cheap resize mode is a class on the root rather than a signal read in
+     every component: `styles.css` keys off it, so a single attribute repaints the
+     whole tree with its transitions and shadows disabled for the duration of a
+     drag and nothing has to be threaded through the component tree. -->
+<div class="flex min-h-0 flex-1 flex-col" [class.is-resizing]="window.resizing()">
+  @if (booting()) {
+    <app-startup-loading />
+  }
 
-@if (showTitleBar) {
-  <app-titlebar />
-}
-<main class="min-h-0 flex-1 overflow-hidden">
-  <router-outlet />
-</main>
+  @if (showTitleBar) {
+    <app-titlebar />
+  }
+  <main class="min-h-0 flex-1 overflow-hidden">
+    <router-outlet />
+  </main>
+</div>
